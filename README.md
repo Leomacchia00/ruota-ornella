@@ -4,6 +4,14 @@ Webapp per una puntata a sorpresa in occasione della laurea di Ornella in Tecnol
 
 > **Riservato:** il codice contiene le soluzioni e la sorpresa finale. Non pubblicare il sito o condividere il codice prima della festa. Un sito GitHub Pages può essere visibile pubblicamente anche quando il repository è privato.
 
+## Roadmap e stato dello sviluppo
+
+La [roadmap completa v0.3–v1.0](docs/ROADMAP.md) contiene la scaletta ufficiale, le decisioni confermate e i criteri di completamento.
+
+**In sviluppo:** v0.3 — tabellone televisivo, layout bilanciato delle frasi, logica di rivelazione separata dalla regia e test automatici.
+
+**Nota:** la sincronizzazione fra dispositivi distinti è pianificata per la **v0.9**. Finché non verrà realizzata, testare regia e TV su due finestre dello stesso browser.
+
 ## Versione iniziale
 
 Questa è la prima versione HTML/CSS/JavaScript già realizzata. Prima di migrare a React/Vite, vogliamo rendere affidabile il flusso di gioco.
