@@ -8,7 +8,7 @@ Webapp per una puntata a sorpresa in occasione della laurea di Ornella in Tecnol
 
 La [roadmap completa v0.3–v1.0](docs/ROADMAP.md) contiene la scaletta ufficiale, le decisioni confermate e i criteri di completamento.
 
-**In sviluppo:** v0.3 — tabellone televisivo, layout bilanciato delle frasi, logica di rivelazione separata dalla regia e test automatici.
+**In sviluppo:** v0.4 — direzione visiva, scenografie per manche e transizioni coerenti. La v0.3 è stata provata dall'utente; i test automatici del motore sono verdi (10/10). La verifica responsive della v0.4 resta da completare.
 
 **Nota:** la sincronizzazione fra dispositivi distinti è pianificata per la **v0.9**. Finché non verrà realizzata, testare regia e TV su due finestre dello stesso browser.
 

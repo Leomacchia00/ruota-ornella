@@ -20,6 +20,11 @@
 | v0.9 | Realtime e sicurezza | Due telefoni, login regia, permessi, sync, reconnect, isolamento delle soluzioni |
 | v1.0 | Collaudo e rilascio | Prova generale completa, TV reale, fallback, assenza di spoiler |
 
+## Stato di avanzamento
+
+- **v0.3:** provata dall'utente; test automatici del motore verdi (10/10).
+- **v0.4:** passata visiva implementata; resta da verificare il rendering responsive su smartphone e TV 16:9.
+
 ## Scaletta ufficiale
 
 1. **La Locanda di Samira** — LA TUA TESI — CON IL MATCHA ORNELLA ARRICCHISCE UN GELATO VEGANO CON PROPRIETÀ ANTIOSSIDANTI E POCHI ZUCCHERI.
