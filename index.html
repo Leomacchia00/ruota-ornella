@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#142338">
+  <title>La Ruota della Fortuna · Speciale Ornella</title>
+  <style>
+    :root{--navy:#142338;--panel:#20334a;--gold:#d4b36b;--green:#829b60;--matcha:#354b2b;--cream:#f5f1e5;--muted:#a9b8c8}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--navy);color:var(--cream);font:16px system-ui,-apple-system,Segoe UI,sans-serif}
+    button,input{font:inherit}
+    button{background:var(--matcha);color:white;border:1px solid var(--green);border-radius:8px;padding:10px 14px;cursor:pointer}
+    button:hover{filter:brightness(1.15)}
+    button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+    button:disabled{opacity:.35;cursor:not-allowed}
+    header{padding:22px 32px;color:var(--gold);font-weight:800;letter-spacing:1px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+    main{padding:16px 32px}
+    .layout{display:grid;grid-template-columns:260px minmax(0,1fr) 280px;gap:16px}
+    .panel{background:var(--panel);border-radius:12px;padding:20px;margin-bottom:16px;min-width:0}
+    h2,h3{color:var(--gold);margin:0 0 16px}
+    nav button{display:block;width:100%;text-align:left;margin:6px 0;background:transparent;border-color:transparent}
+    nav button.active{background:var(--matcha);color:var(--gold);border-color:var(--green)}
+    .stage{background:radial-gradient(ellipse at top,var(--matcha),var(--navy) 80%);text-align:center;padding:24px;border-radius:12px;container-type:inline-size}
+    .stage h1{color:var(--gold);font-size:clamp(20px,4cqw,56px);margin:10px}
+    .stage h2{color:var(--cream);font-size:clamp(16px,2.7cqw,38px)}
+    .board{background:#172c27;border:1px solid var(--green);border-radius:16px;padding:24px 12px;display:flex;flex-direction:column;justify-content:center;gap:8px;min-height:180px}
+    .line{display:flex;justify-content:center;gap:1.3cqw}
+    .word{display:flex;gap:.28cqw}
+    .tile{width:3.6cqw;height:4.6cqw;background:var(--green);border-radius:4px;display:grid;place-items:center;font-size:2.7cqw;font-weight:800;color:var(--navy)}
+    .tile.open{background:var(--cream)}
+    .keys{display:grid;grid-template-columns:repeat(13,1fr);gap:5px}
+    .keys button{padding:9px 0}
+    .keys .used{background:var(--gold);color:var(--navy)}
+    .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+    .gold{background:var(--gold);color:var(--navy);border-color:var(--gold);font-weight:700}
+    .danger{background:#873a3a;border-color:#b65a5a}
+    .clock{font-size:48px;font-weight:800;font-variant-numeric:tabular-nums;text-align:center}
+    .muted{color:var(--muted);font-size:13px}
+    input{width:100%;background:var(--navy);border:1px solid var(--green);color:white;border-radius:6px;padding:8px}
+    #tv{height:100vh;padding:0;display:grid;place-items:center}
+    #tv .stage{width:100%;height:100%;display:flex;flex-direction:column;justify-content:center;padding:4vw}
+    .hero{text-align:center;padding:12vh 20px}
+    .hero h1{font-size:clamp(36px,6vw,90px);color:var(--gold)}
+    .hero h2{font-size:clamp(24px,4vw,48px)}
+    .cross{display:grid;gap:3px;justify-content:center}
+    .cross .tile{width:2.2cqw;height:2.2cqw;font-size:1.7cqw}
+    .cross .empty{visibility:hidden}
+    .wheel{width:160px;height:160px;border-radius:50%;border:5px solid var(--gold);background:conic-gradient(var(--green) 0 45deg,var(--gold) 45deg 90deg,var(--matcha) 90deg 135deg,var(--cream) 135deg 180deg,var(--green) 180deg 225deg,var(--gold) 225deg 270deg,var(--matcha) 270deg 315deg,var(--cream) 315deg);margin:12px auto;transition:transform 1.4s}
+    .wheelbox{text-align:center}
+    .status{min-height:20px;color:var(--gold)}
+    @media(max-width:1000px){.layout{grid-template-columns:190px 1fr}.right{grid-column:1/-1}.keys{grid-template-columns:repeat(7,1fr)}}
+    @media(max-width:650px){.layout{display:block}main{padding:12px}header{padding:14px}.keys{grid-template-columns:repeat(7,1fr)}}
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script src="./game.js" defer></script>
+</body>
+</html>
