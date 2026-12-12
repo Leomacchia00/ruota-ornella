@@ -26,20 +26,26 @@ let state = initialState();
 try { const stored=JSON.parse(localStorage.getItem(KEY)||"null"); if(stored && typeof stored.index==="number" && stored.index>=0 && stored.index<ROUNDS.length) state={...state,...stored}; } catch {}
 const undoStack = [];
 let audio = new Audio();
+let mobileRoundsOpen = false;
+let lastSync = Date.now();
+let lastRenderedScene = "";
+const hasCrossDeviceSync = false; // Requires a trusted backend; BroadcastChannel is same-device only.
 const app = document.getElementById("app");
 const channel = typeof BroadcastChannel!=="undefined" ? new BroadcastChannel(KEY) : null;
 function remaining(){ return Math.max(0,state.deadline ? state.deadline-Date.now() : state.remaining); }
 function format(ms){const secs=Math.ceil(ms/1000);return String(Math.floor(secs/60)).padStart(2,"0")+":"+String(secs%60).padStart(2,"0");}
 function save(){
   localStorage.setItem(KEY,JSON.stringify(state));
+  lastSync = Date.now();
   if(channel) channel.postMessage(state);
   render();
 }
 function edit(fn){undoStack.push(structuredClone(state));if(undoStack.length>40)undoStack.shift();fn();save();}
 function undo(){if(!undoStack.length)return;state=undoStack.pop();save();}
-if(channel) channel.onmessage=event=>{if(event.data&&typeof event.data.index==="number"){state=event.data;render();}};
-window.addEventListener("storage",event=>{if(event.key===KEY&&event.newValue){try{state=JSON.parse(event.newValue);render();}catch{}}});
+if(channel) channel.onmessage=event=>{if(event.data&&typeof event.data.index==="number"){state=event.data;lastSync=Date.now();render();}};
+window.addEventListener("storage",event=>{if(event.key===KEY&&event.newValue){try{state=JSON.parse(event.newValue);lastSync=Date.now();render();}catch{}}});
 function select(index){
+  mobileRoundsOpen=false;
   if(index<0||index>=ROUNDS.length)return;
   edit(()=>{
     const sharedBonus=state.bonus && state.index>=10 && index>=10;
@@ -110,27 +116,18 @@ function panic(){
 function resetBoard(){
   if(confirm("Resettare il tabellone?"))select(state.index);
 }
-function splitLines(phrase){
-  const words=phrase.split(" "),lines=[];
-  let row=[],count=0;
-  for(const word of words){
-    if(row.length && count+word.length+1>23){lines.push(row);row=[];count=0;}
-    row.push(word);count+=word.length+1;
-  }
-  if(row.length)lines.push(row);
-  return lines;
-}
 function tile(ch,visible){
   const open= !isLetter(ch)||state.solved||visible||state.letters.includes(norm(ch));
   return '<span class="tile'+(open?' open':'')+'">'+(open?escapeHtml(ch):"")+'</span>';
 }
 function board(){
-  const bonusSecond=state.index===11;
-  return '<div class="board">'+splitLines(ROUNDS[state.index][2]).map(line=>
-    '<div class="line">'+line.map(word=>
-      '<div class="word">'+[...word].map((ch,i)=>tile(ch,bonusSecond&&(i===0||i===word.length-1))).join("")+'</div>'
-    ).join("")+'</div>'
-  ).join("")+'</div>';
+  // Stateless renderer: presentation is decoupled from storage and the control room.
+  if(!window.RuotaBoard)throw Error("board-engine.js is required before game.js");
+  return window.RuotaBoard.render(ROUNDS[state.index][2],{
+    letters:state.letters,
+    solved:state.solved,
+    mode:state.index===11?"edges":"normal"
+  });
 }
 function crossword(){
   const cells=new Map(),placed=[];
@@ -175,6 +172,9 @@ function crossword(){
 }
 function stage(){
   let content="";
+  const sceneKey=state.scene+":"+state.index;
+  const entering=sceneKey!==lastRenderedScene;
+  lastRenderedScene=sceneKey;
   switch(state.scene){
     case "intro":content="<h1>LA RUOTA DELLA FORTUNA</h1><h2>SPECIALE LAUREA ORNELLA</h2>";break;
     case "congrats":content="<h1>COMPLIMENTI DOTTORESSA!</h1><h2>ORNELLA, DOTTORESSA IN TECNOLOGIE ALIMENTARI!</h2>";break;
@@ -187,7 +187,8 @@ function stage(){
       content="<h1>"+escapeHtml(round[0])+"</h1><h2>"+escapeHtml(round[1])+"</h2>"+(state.index===8?crossword():board())+'<p>'+instruction+' · <span class="time">'+format(remaining())+"</span></p>";
     }
   }
-  return '<section class="stage">'+content+"</section>";
+  const roundClass=state.scene==="board"?" stage--round-"+state.index:"";
+  return '<section class="stage stage--'+escapeHtml(state.scene)+roundClass+(entering?" stage-enter":"")+'">'+content+"</section>";
 }
 function button(label,action,style=""){
   return '<button type="button" class="'+style+'" data-action="'+action+'">'+escapeHtml(label)+"</button>";
@@ -195,17 +196,20 @@ function button(label,action,style=""){
 function render(){
   const mode=location.hash.slice(1)||"home";
   if(mode==="tv"){
-    app.id="tv";app.innerHTML=stage();return;
+    app.id="tv";app.innerHTML=stage()+'<button class="tv-exit" data-action="exit-tv" aria-label="Esci dallo schermo TV">Esci</button>';return;
   }
   app.id="app";
   if(mode==="home"){
-    app.innerHTML='<div class="hero"><p>EDIZIONE SPECIALE</p><h1>LA RUOTA DELLA FORTUNA</h1><h2>Speciale laurea Ornella</h2><p>Tecnologie Alimentari · Università di Firenze</p>'+button("Apri regia","open-regia","gold")+" "+button("Apri schermo TV","open-tv")+"</div>";
+    app.innerHTML='<main class="home-shell"><header class="home-header"><span class="home-seal">RUOTA / SPECIALE ORNELLA</span><span class="home-confidential">Edizione riservata</span></header><section class="home-content" aria-labelledby="home-title"><p class="eyebrow">Tecnologie Alimentari · Università di Firenze</p><h1 id="home-title">LA RUOTA<br><span>DELLA FORTUNA</span></h1><p class="home-subtitle">Una puntata speciale per Ornella</p><p class="home-context">La festa di laurea diventa una serata da quiz.</p><div class="home-actions"><button class="home-card home-card--primary" data-action="open-regia"><span class="home-number" aria-hidden="true">01</span><span class="home-card-copy"><strong>Apri la regia</strong><small>Prepara e conduci la partita</small></span><span class="home-arrow" aria-hidden="true">→</span></button><button class="home-card" data-action="open-tv"><span class="home-number" aria-hidden="true">02</span><span class="home-card-copy"><strong>Apri lo schermo TV</strong><small>Mostra il tabellone sul display</small></span><span class="home-arrow" aria-hidden="true">→</span></button></div></section><footer class="home-footer"><span>Regia e TV si sincronizzano su questo dispositivo.</span><span>Progetto privato · Non condividere prima della festa</span></footer></main>';
     return;
   }
   const rounds=ROUNDS.slice(0,state.bonus?13:10);
-  app.innerHTML='<header>RUOTA / SPECIALE ORNELLA <span>'+button("Apri TV","open-tv")+" "+button("PANIC","panic","danger")+'</span></header>'+
-    '<main class="layout"><nav class="panel"><h3>SCALETTA</h3>'+rounds.map((r,i)=>button(r[0],"select:"+i,i===state.index?"active":"")).join("")+button("Sigla","scene:intro")+button("Finto finale","scene:congrats")+button("Bonus riservato","bonus","gold")+'</nav>'+
-    '<section><div class="panel">'+stage()+'</div><div class="panel"><h3>TASTIERA / LETTERE</h3><div class="keys">'+[...ALPHABET].map(c=>button(c,"letter:"+c,state.letters.includes(c)?"used":"")).join("")+'</div><p class="muted">SOLUZIONE RISERVATA</p><p>'+escapeHtml(ROUNDS[state.index][2])+'</p><p class="status">'+escapeHtml(state.message)+'</p><div class="actions">'+button("Annulla","undo")+button("Reset","reset")+button("Soluzione","solve","gold")+button("Avanti","next","gold")+'</div></div></section>'+
+  const syncLabel=hasCrossDeviceSync?"Online":"Solo stesso dispositivo";
+  const currentRound=ROUNDS[state.index][0];
+  app.innerHTML='<header>RUOTA / SPECIALE ORNELLA <span class="top-controls">'+button("Apri TV","open-tv")+" "+button("PANIC","panic","danger")+'</span></header>'+
+    '<div class="statusbar"><span class="chip">'+escapeHtml(syncLabel)+'</span><span>Manche: '+escapeHtml(currentRound)+'</span><span>Ornella: '+state.score+' punti · '+format(remaining())+'</span></div>'+
+    '<main class="layout"><nav class="panel"><div class="rounds-heading"><h3>SCALETTA</h3>'+button(mobileRoundsOpen?"Chiudi":"Cambia manche","toggle-rounds")+'</div><div class="round-list '+(mobileRoundsOpen?"expanded":"")+'">'+rounds.map((r,i)=>button(r[0],"select:"+i,i===state.index?"active":"")).join("")+button("Sigla","scene:intro")+button("Finto finale","scene:congrats")+button("Bonus riservato","bonus","gold")+'</div><div class="round-info">'+escapeHtml(currentRound)+'</div></nav>'+
+    '<section><div class="panel">'+stage()+'</div><div class="panel"><h3>TASTIERA / LETTERE</h3><p class="keyhelp">Tocca una lettera: verrà mostrata in tutte le caselle corrispondenti.</p><div class="keys">'+[...ALPHABET].map(c=>button(c,"letter:"+c,state.letters.includes(c)?"used":"")).join("")+'</div><p class="muted">SOLUZIONE RISERVATA · SOLO REGIA</p><p>'+escapeHtml(ROUNDS[state.index][2])+'</p><p class="status" role="status">'+escapeHtml(state.message)+'</p><div class="toolbar">'+button("Annulla","undo")+button("Reset","reset")+button("Soluzione","solve","gold")+button("Avanti","next","gold")+'</div></div></section>'+
     '<aside class="right"><div class="panel"><h3>TIMER</h3><div class="clock time">'+format(remaining())+'</div><div class="actions">'+button(state.deadline?"Pausa":"Avvia","timer")+button("Imposta","set-timer")+'</div></div>'+
     '<div class="panel wheelbox"><h3>RUOTA / PUNTEGGIO</h3><div class="wheel" style="transform:rotate('+state.angle+'deg)"></div><p>'+escapeHtml(state.sector||"Pronta")+'</p>'+button("Gira","spin")+'<p>Ornella: '+state.score+'</p>'+button("Correggi","score")+'</div>'+
     '<div class="panel"><h3>MEDIA</h3><label class="muted">Carica audio locale<input id="audio-file" type="file" accept="audio/*"></label><div class="actions">'+button("Play","audio-play")+button("Stop","audio-stop")+'</div>'+(state.bonus?'<div class="actions">'+button("Schermo nero","scene:video")+button("Rivela regalo","scene:reveal","gold")+'</div>':"")+'</div></aside></main>';
@@ -214,7 +218,9 @@ document.addEventListener("click",event=>{
   const target=event.target.closest("[data-action]");
   if(!target)return;
   const action=target.dataset.action;
-  if(action==="open-regia"){location.hash="regia";render();}
+  if(action==="toggle-rounds"){mobileRoundsOpen=!mobileRoundsOpen;render();}
+  else if(action==="exit-tv"){location.hash="regia";}
+  else if(action==="open-regia"){location.hash="regia";render();}
   else if(action==="open-tv")window.open(location.pathname+location.search+"#tv","ruota-tv");
   else if(action.startsWith("select:"))select(Number(action.split(":")[1]));
   else if(action.startsWith("letter:"))guess(action.split(":")[1]);
@@ -223,8 +229,8 @@ document.addEventListener("click",event=>{
   else if(action==="bonus")startBonus();
   else if(action==="undo")undo();
   else if(action==="reset")resetBoard();
-  else if(action==="solve")edit(()=>state.solved=true);
-  else if(action==="next")next();
+  else if(action==="solve"){if(confirm("Rivelare tutta la soluzione sul televisore?"))edit(()=>state.solved=true);}
+  else if(action==="next"){if(state.index>=9 && !confirm("Confermi il passaggio? Potrebbe attivare la sorpresa."))return;next();}
   else if(action==="timer")toggleTimer();
   else if(action==="set-timer")setTimer();
   else if(action==="spin")spin();
