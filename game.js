@@ -115,27 +115,18 @@ function panic(){
 function resetBoard(){
   if(confirm("Resettare il tabellone?"))select(state.index);
 }
-function splitLines(phrase){
-  const words=phrase.split(" "),lines=[];
-  let row=[],count=0;
-  for(const word of words){
-    if(row.length && count+word.length+1>23){lines.push(row);row=[];count=0;}
-    row.push(word);count+=word.length+1;
-  }
-  if(row.length)lines.push(row);
-  return lines;
-}
 function tile(ch,visible){
   const open= !isLetter(ch)||state.solved||visible||state.letters.includes(norm(ch));
   return '<span class="tile'+(open?' open':'')+'">'+(open?escapeHtml(ch):"")+'</span>';
 }
 function board(){
-  const bonusSecond=state.index===11;
-  return '<div class="board">'+splitLines(ROUNDS[state.index][2]).map(line=>
-    '<div class="line">'+line.map(word=>
-      '<div class="word">'+[...word].map((ch,i)=>tile(ch,bonusSecond&&(i===0||i===word.length-1))).join("")+'</div>'
-    ).join("")+'</div>'
-  ).join("")+'</div>';
+  // Stateless renderer: presentation is decoupled from storage and the control room.
+  if(!window.RuotaBoard)throw Error("board-engine.js is required before game.js");
+  return window.RuotaBoard.render(ROUNDS[state.index][2],{
+    letters:state.letters,
+    solved:state.solved,
+    mode:state.index===11?"edges":"normal"
+  });
 }
 function crossword(){
   const cells=new Map(),placed=[];
