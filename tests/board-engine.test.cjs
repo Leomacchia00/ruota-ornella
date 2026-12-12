@@ -50,3 +50,30 @@ test('layout handles single long words without inserting line breaks inside a wo
   assert.equal(r.lines.length,2);
   assert.deepEqual(r.lines,[['PASTORIZZAZIONE'],['STERILIZZAZIONE']]);
 });
+test('empty phrases produce an empty zero-sized layout',()=>{
+  assert.deepEqual(board.layout(' \n\t ',23),{lines:[],columns:0,rows:0});
+});
+test('invalid widths use the default board width',()=>{
+  const expected=board.layout('UNA FRASE DI PROVA',23);
+  for(const width of [undefined,NaN,Infinity,7,0,-1]){
+    assert.deepEqual(board.layout('UNA FRASE DI PROVA',width),expected);
+  }
+});
+test('solved boards reveal every letter and escape visible aria labels',()=>{
+  const html=board.render('È & <CIAO>',{solved:true});
+  assert.ok(html.includes('aria-label="È"'));
+  assert.ok(html.includes('aria-label="&amp;"'));
+  assert.ok(html.includes('>&lt;</span>'));
+  assert.ok(html.includes('&gt;</span>'));
+  assert.ok(!html.includes('lettera nascosta'));
+});
+test('edge mode reveals only first and last letters in each word',()=>{
+  const html=board.render('CASA È BELLA',{mode:'edges',letters:[]});
+  const tiles=[...html.matchAll(/<span class="tile([^\"]*)" aria-label="([^\"]*)">([^<]*)<\/span>/g)];
+  const letters=tiles.filter(([,classes])=>!classes.includes('tile--punct'));
+  assert.deepEqual(letters.map(([,classes,,text])=>[classes.includes(' open'),text]),[
+    [true,'C'],[false,''],[false,''],[true,'A'],
+    [true,'È'],
+    [true,'B'],[false,''],[false,''],[false,''],[true,'A']
+  ]);
+});
