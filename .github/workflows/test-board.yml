@@ -1,0 +1,25 @@
+name: Board engine checks
+
+on:
+  push:
+    branches:
+      - feature/tv-board-v03
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax check
+        run: |
+          node --check board-engine.js
+          node --check game.js
+      - name: Board engine unit tests
+        run: node --test tests/board-engine.test.cjs
