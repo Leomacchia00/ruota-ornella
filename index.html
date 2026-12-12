@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#142338">
   <title>La Ruota della Fortuna · Speciale Ornella</title>
+  <meta name="description" content="Regia e tabelloni televisivi per la puntata speciale di laurea.">
   <style>
     :root{--navy:#142338;--panel:#20334a;--gold:#d4b36b;--green:#829b60;--matcha:#354b2b;--cream:#f5f1e5;--muted:#a9b8c8}
     *{box-sizing:border-box}
@@ -49,8 +50,48 @@
     .wheel{width:160px;height:160px;border-radius:50%;border:5px solid var(--gold);background:conic-gradient(var(--green) 0 45deg,var(--gold) 45deg 90deg,var(--matcha) 90deg 135deg,var(--cream) 135deg 180deg,var(--green) 180deg 225deg,var(--gold) 225deg 270deg,var(--matcha) 270deg 315deg,var(--cream) 315deg);margin:12px auto;transition:transform 1.4s}
     .wheelbox{text-align:center}
     .status{min-height:20px;color:var(--gold)}
+    .top-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .statusbar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:#101d2e;border-top:1px solid #354b5b;padding:9px 24px;color:var(--muted);font-size:13px}
+    .chip{display:inline-flex;gap:6px;align-items:center;border:1px solid #53677d;border-radius:20px;padding:5px 10px}
+    .chip.on{color:#d9efc8;border-color:var(--green)}
+    .rounds-heading{display:flex;justify-content:space-between;gap:8px;align-items:center}
+    .round-info{font-size:13px;color:var(--gold);margin-top:8px}
+    .round-list{max-height:70vh;overflow-y:auto}
+    .toolbar{position:sticky;bottom:0;background:var(--navy);padding:10px 0;z-index:20;display:flex;gap:8px;flex-wrap:wrap;border-top:1px solid #53677d}
+    .toolbar button{min-height:44px;flex:1}
+    .keyhelp{font-size:13px;color:var(--muted)}
+    .tv-connection{font-size:clamp(11px,1.3vw,16px);color:var(--gold)}
+    .tv-exit{position:fixed;right:12px;bottom:12px;opacity:.08;z-index:10}
+    .tv-exit:focus-visible,.tv-exit:hover{opacity:1}
+    .tv-stage{width:100%;height:100%}
+    .regia-only{display:block}
+    .hidden-mobile{display:block}
     @media(max-width:1000px){.layout{grid-template-columns:190px 1fr}.right{grid-column:1/-1}.keys{grid-template-columns:repeat(7,1fr)}}
-    @media(max-width:650px){.layout{display:block}main{padding:12px}header{padding:14px}.keys{grid-template-columns:repeat(7,1fr)}}
+    @media(max-width:650px){
+      .layout{display:flex;flex-direction:column;gap:8px}
+      main{padding:8px 10px 60px}
+      header{padding:12px 10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
+      header button{font-size:13px}
+      .panel{padding:12px;margin-bottom:8px}
+      nav.panel{padding:10px}
+      .round-list{display:none;max-height:45vh}
+      .round-list.expanded{display:block}
+      .rounds-heading{margin-bottom:0}
+      .rounds-heading h3{margin:0}
+      .keys{grid-template-columns:repeat(7,1fr);gap:7px}
+      .keys button{min-height:46px;font-size:18px;font-weight:800}
+      nav button{min-height:42px}
+      .actions button{min-height:44px}
+      .clock{font-size:40px}
+      .wheel{width:135px;height:135px}
+      .stage{padding:12px 6px}
+      .stage h1{font-size:clamp(18px,4cqw,40px)}
+      .stage h2{font-size:clamp(14px,3cqw,26px)}
+      .board{padding:12px 4px;min-height:140px}
+      .right{display:grid;grid-template-columns:1fr;gap:8px}
+      .toolbar{padding-bottom:max(10px,env(safe-area-inset-bottom))}
+      .statusbar{padding:8px 12px}
+    }
   </style>
 </head>
 <body>
