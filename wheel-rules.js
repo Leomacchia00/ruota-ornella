@@ -9,15 +9,15 @@
     provisional: true,
     wheel: Object.freeze({
       segments: Object.freeze([
-        Object.freeze({value: 100, count: 2, color: '#7fb069'}),
-        Object.freeze({value: 150, count: 3, color: '#e9c46a'}),
-        Object.freeze({value: 250, count: 4, color: '#f4a261'}),
-        Object.freeze({value: 300, count: 4, color: '#e76f51'}),
-        Object.freeze({value: 400, count: 4, color: '#9b5de5'}),
-        Object.freeze({value: 500, count: 3, color: '#00bbf9'}),
-        Object.freeze({value: 550, count: 2, color: '#00c9a7'}),
-        Object.freeze({value: 650, count: 1, color: '#f15bb5'}),
-        Object.freeze({value: 800, count: 1, color: '#ffd60a'})
+        Object.freeze({value: 100, count: 2, color: '#f77f00'}),
+        Object.freeze({value: 150, count: 3, color: '#ef476f'}),
+        Object.freeze({value: 250, count: 4, color: '#ffd60a'}),
+        Object.freeze({value: 300, count: 4, color: '#118ab2'}),
+        Object.freeze({value: 400, count: 4, color: '#06d6a0'}),
+        Object.freeze({value: 500, count: 3, color: '#8338ec'}),
+        Object.freeze({value: 550, count: 2, color: '#ef476f'}),
+        Object.freeze({value: 650, count: 1, color: '#ffd60a'}),
+        Object.freeze({value: 800, count: 1, color: '#06d6a0'})
       ]),
       roundIndexes: Object.freeze([0, 1, 2, 3, 4, 8, 9])
     }),

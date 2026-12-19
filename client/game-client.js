@@ -8,6 +8,7 @@
   const Rules = window.RuotaRules;
   const Session = window.RuotaSessionClient;
   const Remote = window.RuotaTvRemote;
+  const SfxModule = window.RuotaSfx;
   const app = document.getElementById('app');
   if (!Board || !BoardFlips || !WheelMotion || !Rules || !Session || !Remote || !app) throw new Error('Client modules must load before game-client.js');
 
@@ -40,11 +41,96 @@
   let audioMediaState = 'stopped';
   let audioError = '';
   let audioUnlockNeeded = false;
+  const sfx = SfxModule ? SfxModule.createSfx({reducedMotion: reducedMotion}) : null;
+  let sfxPrevious = null;
+  let lastTockSecond = -1;
+  let lastWheelTickIndex = -1;
+  let previousScore = null;
 
   function escapeHtml(value) {
     return String(value).replace(/[&<>"']/g, char => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
     })[char]);
+  }
+
+  function runSceneWipe(previous, current) {
+    if (reducedMotion) return;
+    if (!current || current.scene !== 'board') return;
+    if (previous && previous.index === current.index && previous.scene === 'board') return;
+    const wipe = document.createElement('div');
+    wipe.className = 'scene-wipe';
+    wipe.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(wipe);
+    setTimeout(() => wipe.remove(), 1000);
+  }
+
+  function vowelIn(letterSet, letter) {
+    return 'AEIOU'.indexOf(Rules.normalize(letter)) !== -1;
+  }
+
+  function syncSfx(previous, current) {
+    if (!sfx || role !== 'tv' || !current) return;
+    const previousLetters = new Set(previous && Array.isArray(previous.letters) ? previous.letters : []);
+    const currentLetters = Array.isArray(current.letters) ? current.letters : [];
+    const newLetter = currentLetters.find(letter => !previousLetters.has(letter)) || '';
+    const previousVisible = previous ? visibleCellIndexes(previous.board) : new Set();
+    const currentVisible = visibleCellIndexes(current.board);
+    const newVisible = Array.from(currentVisible).filter(index => !previousVisible.has(index)).length;
+    const previousStatus = previous && previous.status ? previous.status : {};
+    const currentStatus = current.status || {};
+    if (current.index !== (previous && previous.index)) {
+      sfx.play('swoosh');
+      lastTockSecond = -1;
+    }
+    if (newLetter) {
+      if (newVisible > 0) sfx.play(current.index === 5 || current.index === 6 || current.index === 7 ? 'beep' : 'hit');
+      else if (vowelIn(currentLetters, newLetter)) sfx.play('vowel');
+      else sfx.play('miss');
+    }
+    if (!previousStatus.solved && currentStatus.solved) sfx.play('correct');
+    if (!previousStatus.penaltyRemaining && currentStatus.penaltyRemaining) sfx.play('wrong');
+    if (!previousStatus.eliminated && currentStatus.eliminated) sfx.play('bankrupt');
+    if (!previousStatus.wonderFailed && currentStatus.wonderFailed) sfx.play('buzzer');
+  }
+
+  function sfxTock() {
+    if (!sfx || role !== 'tv' || !state || !state.timer || !state.timer.running) { lastTockSecond = -1; return; }
+    const remaining = Math.ceil(state.timer.remaining / 1000);
+    if (remaining <= 10 && remaining > 0 && remaining !== lastTockSecond) {
+      lastTockSecond = remaining;
+      sfx.play('tock');
+    }
+  }
+
+  function sfxWheelTick(angle) {
+    if (!sfx || !state || !state.wheel) return;
+    const segments = state.wheel.segments || [];
+    if (!segments.length) return;
+    const step = 360 / segments.length;
+    const index = Math.floor(((angle % 360) + 360) % 360 / step);
+    if (index !== lastWheelTickIndex) {
+      lastWheelTickIndex = index;
+      sfx.play('tick');
+    }
+  }
+
+  function sfxScoreCountUp() {
+    if (role !== 'tv' || !state || !Number.isFinite(state.score)) { previousScore = null; return; }
+    const element = document.querySelector('.tv-score strong');
+    if (!element) { previousScore = state.score; return; }
+    const target = state.score;
+    if (previousScore === null || previousScore === target) { previousScore = target; return; }
+    const from = previousScore;
+    previousScore = target;
+    if (reducedMotion || from >= target || target - from > 3000) { element.textContent = formatPoints(target); return; }
+    const startedAt = performance.now();
+    const duration = Math.min(900, 250 + (target - from) / 2);
+    function step(now) {
+      const progress = Math.min(1, (now - startedAt) / duration);
+      element.textContent = formatPoints(from + (target - from) * progress);
+      if (progress < 1) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
   }
 
   function formatPoints(value) {
@@ -323,16 +409,17 @@
       (flip ? ' style="--flip-delay:' + ((flipTogether ? 0 : (flipOrder.get(cell.cellIndex) || 0) * 600)) + 'ms"' : '') + '>' + value + '</span>';
   }
 
-  function projectedBoard(board) {
+  function projectedBoard(board, solved) {
     if (!board) return '';
+    const solvedClass = solved ? ' board--solved' : '';
     if (board.mode === 'crossword') {
       const width = Math.max(1, ...board.rows.map(row => row.length));
       const cells = board.rows.map(row => row.map(cell => cellMarkup(cell, board)).join('')).join('');
-      return '<div class="board"><div class="cross" style="--cross-columns:' + width + ';grid-template-columns:repeat(' + width + ',auto)">' + cells + '</div></div>';
+      return '<div class="board' + solvedClass + '"><div class="cross" style="--cross-columns:' + width + ';grid-template-columns:repeat(' + width + ',auto)">' + cells + '</div></div>';
     }
     const lines = board.rows.map(line => '<div class="line">' + line.map(word => '<span class="word">' + word.map(cell => cellMarkup(cell, board)).join('') + '</span>').join('') + '</div>').join('');
     const columns = Math.max(1, Number(board.columns) || 23);
-    return '<div class="board board--puzzle" style="--board-columns:' + columns + '">' + lines + '</div>';
+    return '<div class="board board--puzzle' + solvedClass + '" style="--board-columns:' + columns + '">' + lines + '</div>';
   }
 
   function crosswordForRegia(phrase, letters, solved) {
@@ -393,7 +480,7 @@
   }
 
   function roundBoard(snapshot, view) {
-    if (snapshot.board) return projectedBoard(snapshot.board);
+    if (snapshot.board) return projectedBoard(snapshot.board, solvedIn(snapshot));
     if (view === 'tv') return '';
     if (snapshot.index === 8) return crosswordForRegia(snapshot.round.phrase, snapshot.letters || [], snapshot.solved);
     return Board.render(snapshot.round.phrase, {
@@ -506,11 +593,13 @@
     const update = wheelMotion.update();
     if (update.finished) {
       spinPending = false;
+      if (sfx && role === 'tv') sfx.play('land');
       if (state) render();
       return;
     }
     if (!update.active) return;
     const angle = wheelMotion.angle();
+    sfxWheelTick(angle);
     document.querySelectorAll('.wheel').forEach(element => { element.style.transform = 'rotate(' + angle + 'deg)'; });
     document.querySelectorAll('.wheel-result').forEach(element => { element.textContent = wheelStatusText(state && state.wheel); });
     document.querySelectorAll('.wheel-hub').forEach(element => { element.textContent = '…'; });
@@ -525,13 +614,22 @@
     }).join(',');
   }
 
+  function labelColor(hex) {
+    const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || '');
+    if (!match) return '#101b26';
+    const channel = value => parseInt(value, 16) / 255;
+    const luminance = 0.2126 * channel(match[1]) + 0.7152 * channel(match[2]) + 0.0722 * channel(match[3]);
+    return luminance > 0.55 ? '#101b26' : '#ffffff';
+  }
+
   function wheelLabels(segments, size) {
     const values = Array.isArray(segments) ? segments : [];
     const step = 360 / Math.max(1, values.length);
     const radius = Math.round(size * 0.37);
     return values.map((segment, index) => {
       const angle = index * step + step / 2;
-      return '<span class="wheel-label" aria-hidden="true" style="transform:translate(-50%,-50%) rotate(' + angle.toFixed(2) + 'deg) translateY(-' + radius + 'px) rotate(' + (-angle).toFixed(2) + 'deg)">' + formatPoints(segment.value) + '</span>';
+      const color = labelColor(segment.color);
+      return '<span class="wheel-label" aria-hidden="true" style="color:' + color + ';transform:translate(-50%,-50%) rotate(' + angle.toFixed(2) + 'deg) translateY(-' + radius + 'px) rotate(' + (-angle).toFixed(2) + 'deg)">' + formatPoints(segment.value) + '</span>';
     }).join('');
   }
 
@@ -544,7 +642,7 @@
     const presentation = wheelPresentation(wheel);
     const disabled = !connected || !canSpin || presentation.busy;
     const hub = presentation.busy ? '…' : presentation.pendingValue ? formatPoints(presentation.pendingValue) : '•';
-    return '<div class="wheel-wrap wheel-wrap--' + variant + '" aria-label="Ruota numerica a 24 spicchi">' +
+    return '<div class="wheel-wrap wheel-wrap--' + variant + (presentation.busy ? ' wheel-wrap--spinning' : '') + '" aria-label="Ruota numerica a 24 spicchi">' +
       '<div class="wheel" style="transform:rotate(' + presentation.angle + 'deg);background:conic-gradient(' + wheelColors(segments) + ')">' + wheelLabels(segments, size) + '</div>' +
       '<div class="wheel-pointer" aria-hidden="true"></div><div class="wheel-hub">' + hub + '</div></div>' +
       '<p class="wheel-result"><strong>' + escapeHtml(wheelStatusText(wheel)) + '</strong></p>' +
@@ -566,7 +664,7 @@
         : '<aside class="tv-wheel-panel"><div class="tv-score">MONTEPREMI ORNELLA <strong>' + formatPoints(snapshot.score) + '</strong></div><p class="muted">' + escapeHtml(instruction(snapshot)) + '</p></aside>';
     app.innerHTML = '<main class="tv-console stage--round-' + snapshot.index + '"><header class="tv-heading"><span>RUOTA / SPECIALE ORNELLA</span><span class="tv-round">' + escapeHtml(snapshot.round.title) + '</span></header>' +
       '<div class="tv-layout"><section class="tv-board-panel"><h1>' + escapeHtml(snapshot.round.title) + '</h1><h2>' + escapeHtml(snapshot.round.hint) + '</h2>' +
-      projectedBoard(snapshot.board) + '<p class="tv-instruction">' + escapeHtml(instruction(snapshot)) +
+      projectedBoard(snapshot.board, solvedIn(snapshot)) + '<p class="tv-instruction">' + escapeHtml(instruction(snapshot)) +
       (snapshot.feedback ? ' · <span class="tv-feedback">' + escapeHtml(snapshot.feedback) + '</span>' : '') +
       (finalMode ? ' · <span class="time">' + formatTime(remaining()) + '</span>' : '') + '</p></section>' + wheel + '</div>' +
       mediaPanel(snapshot, true) +
@@ -577,6 +675,8 @@
       try { spinButton.focus({preventScroll: true}); }
       catch { spinButton.focus(); }
     });
+    sfxScoreCountUp();
+    sfxTock();
   }
 
   function regiaWheel(snapshot) {
@@ -738,9 +838,12 @@
       }
       const previous = semanticKey(state);
       const previousWheel = state && state.wheel;
+      const previousSnapshot = state;
       state = snapshot;
       syncWheelMotion(previousWheel, snapshot.wheel);
       syncSharedAudio(snapshot);
+      syncSfx(previousSnapshot, snapshot);
+      runSceneWipe(previousSnapshot, snapshot);
       lastSnapshotAt = Date.now();
       connected = true;
       localMessage = '';
@@ -823,10 +926,12 @@
   }
 
   document.addEventListener('click', function (event) {
+    if (sfx) sfx.unlock();
     const target = event.target.closest('[data-action]');
     if (target) actionFromElement(target);
   });
   document.addEventListener('keydown', function (event) {
+    if (sfx) sfx.unlock();
     if (role !== 'tv' || currentRoute() !== 'tv' || !connected || event.repeat) return;
     const spinButton = document.querySelector('[data-action="tv-spin"]');
     Remote.routeRemoteSpin(event, spinButton, document.activeElement, () => actionFromElement(spinButton));

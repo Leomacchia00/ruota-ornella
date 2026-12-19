@@ -5,6 +5,7 @@
     './board-engine.js',
     './client/board-flips.js',
     './client/wheel-motion.js',
+    './client/sfx.js',
     './wheel-rules.js',
     './client/session-client.js',
     './client/tv-remote.js',
