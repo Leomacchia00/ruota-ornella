@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Diagnostica browser TV — Ruota Ornella</title>
+  <style>
+    body{font-family:Arial,sans-serif;background:#142338;color:#f5f1e5;margin:0;padding:24px;line-height:1.5}
+    main{max-width:900px;margin:auto}h1{color:#d4b36b;font-size:28px}h2{color:#d4b36b;font-size:20px;margin-top:24px}
+    p,li{font-size:16px}.box{background:#20334a;border:1px solid #d4b36b;padding:16px;border-radius:8px;margin:12px 0}
+    code{color:#fff;word-break:break-all}a{color:#d4b36b}.ok{color:#b9df8a}.no{color:#ffb38a}
+  </style>
+</head>
+<body>
+<main>
+  <h1>Diagnostica browser TV</h1>
+  <p>Questa pagina usa solo HTML e JavaScript compatibile con i browser più datati. Serve a capire perché la pagina TV potrebbe risultare bianca.</p>
+  <div class="box"><strong>User-Agent:</strong><br><code id="ua">lettura…</code></div>
+  <div class="box"><strong>Piattaforma:</strong> <span id="platform">lettura…</span><br>
+    <strong>Lingua:</strong> <span id="language">lettura…</span><br>
+    <strong>Schermo:</strong> <span id="screen">lettura…</span></div>
+  <h2>Funzionalità rilevate</h2>
+  <ul id="features"><li>lettura…</li></ul>
+  <h2>Cosa comunicare</h2>
+  <p>Copia qui il <strong>modello esatto HITACHI</strong> (etichetta sul retro o Impostazioni → Informazioni), la <strong>versione software/firmware</strong> e il testo di questa pagina. Con questi dati si può scegliere il fallback corretto.</p>
+  <p><a href="/">Torna alla home</a> · <a href="/tv-legacy.html#tv">Apri la versione TV legacy</a></p>
+  <p id="error" class="no"></p>
+</main>
+<script src="./diagnostic.js"></script>
+</body>
+</html>

@@ -4,49 +4,71 @@ Webapp per una puntata a sorpresa in occasione della laurea di Ornella in Tecnol
 
 > **Riservato:** il codice contiene le soluzioni e la sorpresa finale. Non pubblicare il sito o condividere il codice prima della festa. Un sito GitHub Pages può essere visibile pubblicamente anche quando il repository è privato.
 
+## Roadmap e stato dello sviluppo
+
+La [roadmap completa v0.3–v1.0](docs/ROADMAP.md) contiene la scaletta ufficiale, le decisioni confermate e i criteri di completamento.
+
+**In sviluppo:** la TV adatta la larghezza delle tessere, la ruota ha rotazione/decelerazione e sospensione del risultato, e la soluzione completa viene rivelata subito senza flip. Il Round Musicale usa ora l'audio locale condiviso fra regia e TV; il video finale è una pagina segnaposto. Restano la prova responsive sul televisore reale e il test del telecomando/browser HITACHI.
+
+**Nota:** il server locale anticipa la sincronizzazione necessaria per questa modalità TV. Non usa GitHub Pages né un servizio cloud.
+
 ## Versione iniziale
 
 Questa è la prima versione HTML/CSS/JavaScript già realizzata. Prima di migrare a React/Vite, vogliamo rendere affidabile il flusso di gioco.
 
 - Home, regia privata e schermo TV separato
 - Scaletta completa delle otto manche, più la Ruota delle Meraviglie
-- Tabelloni con caselle, rivelazione lettere e soluzione
-- Sincronizzazione fra finestre dello stesso browser mediante BroadcastChannel e localStorage
-- Timer, annulla, reset, schermo neutro (PANIC), punteggi manuali e ruota dimostrativa
-- CruciRuota a incroci e tre tabelloni finali Disney
+- Tabelloni con caselle, rivelazione lettere, acquisto vocali e prova di soluzione
+- Server locale come autorità della partita; la regia e la TV si collegano via Wi-Fi
+- Annulla, reset, schermo neutro (PANIC), montepremi persistente, penalità in punti e ruota numerica configurabile a 24 settori
+- Express con bancarotta totale, Round Musicale con obiettivo frase e Triplete/Superfast avviabili con Start
+- CruciRuota a incroci e tre tabelloni della Ruota delle Meraviglie con un unico timer finale da 60 secondi
+- Tabelloni TV dimensionati sulle righe effettive; lettere di gioco rivelate in sequenza con flip alternati L→R / R→L
+- Ruota con animazione di 2,4 secondi, sospensione di 0,8 secondi e risultato nascosto fino al termine
+- Soluzione completa rivelata immediatamente, senza animazioni residue
+- Wonder 2: `VERSO L'INFINITO E OLTRE!`, con prima/ultima lettera per ogni run di lettere
+- Diagnostica browser e client TV legacy con polling HTTP per browser datati
+- Audio del Round Musicale servito dal computer host ai browser collegati, con play/stop dalla regia e sblocco manuale se la TV blocca l'autoplay
+- Pagina segnaposto per il video finale non ancora disponibile
 
-**Da completare:** collaudo con due finestre, grafica TV definitiva, regole puntuali delle manche speciali, audio/video, editor delle manche e test automatici.
+**Da completare:** prova su TV HITACHI e telecomando reale, verifica responsive, conferma dei valori numerici proposti, versione strumentale autorizzata del brano e video finale. L'editor delle manche resta facoltativo.
 
 ## Come avviare
 
-Richiede Python 3 (oppure qualunque server statico locale).
+Richiede Node.js 20 o successivo. Avviare il server applicativo dalla cartella del progetto:
 
-```bash
-python3 -m http.server 8000
+```powershell
+node server.js
 ```
 
-Aprire `http://localhost:8000`, entrare nella regia e scegliere **Apri TV**. Spostare la finestra TV sul monitor HDMI esteso e attivare lo schermo intero.
+Il server stampa l'indirizzo Wi-Fi da usare su entrambi i dispositivi. Aprirlo sul telefono e nel browser integrato della TV, entrambi sulla stessa Wi-Fi, quindi scegliere **Apri la regia** sul telefono e **Apri lo schermo TV** sul televisore dalla Home. Il ruolo viene assegnato automaticamente: non ci sono codici né un secondo pulsante di collegamento. Se il server segnala che l'interfaccia Wi-Fi non è identificabile, controllare gli indirizzi candidati stampati e impostare `HOST=<indirizzo Wi-Fi>` quando si avvia il server. Dal telecomando, focalizzare **GIRA LA RUOTA** e premere **OK/Invio**. La regia resta responsabile di round, lettere, soluzioni, Start/Stop del finale e PANIC. Il timer è presente solo nella Ruota delle Meraviglie e non si azzera tra Meraviglia 1, 2 e 3.
 
-- Regia: `http://localhost:8000/#regia`
-- Schermo pubblico: `http://localhost:8000/#tv`
+- Regia: `<indirizzo Wi-Fi stampato dal server>/#regia`
+- Schermo TV: `<indirizzo Wi-Fi stampato dal server>/#tv`
+- Diagnostica browser: `<indirizzo Wi-Fi stampato dal server>/diagnostic.html`
+- TV legacy: `<indirizzo Wi-Fi stampato dal server>/tv-legacy.html#tv`
+- Placeholder video: `<indirizzo Wi-Fi stampato dal server>/video-placeholder.html`
 
-È preferibile usare lo stesso browser e la stessa origine per entrambe le finestre. Lo stato viene conservato nel browser; non è sincronizzato fra dispositivi diversi.
+Se la TV HITACHI mostra una pagina bianca, aprire prima la diagnostica e annotare modello, firmware, User-Agent e funzionalità rilevate. Il client moderno usa JavaScript recente; la pagina legacy usa ES5, `XMLHttpRequest` e polling, ma va comunque provata sul modello reale. Non è corretto assumere che tutti i televisori HITACHI usino Chrome/Chromium o lo stesso OS.
+
+Non usare `python -m http.server` per una partita sincronizzata: è solo un server statico e non condivide lo stato. Non usare GitHub Pages per la sorpresa. Il TV riceve un tabellone redatto; le soluzioni complete restano sul server e nella regia autorizzata. La sessione viene recuperata dal file privato dell'utente host se il server si riavvia.
 
 ## Avvertenze per la festa
 
-- Il video di Rapunzel **non è incluso**. Usare una copia legittima e preparare il clip localmente.
-- La ruota e i punteggi sono per ora dimostrativi.
-- Il timer bonus è modificabile in regia; la meccanica definitiva richiede ancora test.
+- Il video finale **non è incluso**: dopo la soluzione corretta compare una schermata segnaposto; è disponibile anche `/video-placeholder.html`. In futuro una copia legittima potrà essere salvata sul computer host come `media/finale.mp4`.
+- Il file attualmente presente è `Rita Pavone - Viva la pappa col pomodoro (Official Audio).mp3`: viene servito solo durante il Round Musicale a regia e TV autenticati, senza essere pubblicato come asset statico. Il nome **non indica una versione strumentale**: prima della festa verificare che sia la versione desiderata e che il suo uso sia autorizzato. Il file è escluso da Git tramite `.gitignore` e va copiato separatamente sul computer host.
+- Ruota, costi, penalità e bonus sono configurabili in `wheel-rules.js`; i valori attuali sono proposte da confermare, non definitivi.
+- Il timer da 60 secondi appartiene solo alla Ruota delle Meraviglie: Start/Stop sono per fase, ma il tempo restante è unico e persistente.
 - Non attivare Pages finché non è stata decisa la strategia per mantenere segreta la sorpresa.
 
 ## Design
 
-[Figma — Complete UI](https://www.figma.com/design/chskiykx9Jn1Id96P3K0Kt)
+La prossima passata grafica parte da una review delle schermate reali del progetto, senza usare Figma come riferimento vincolante.
 
 ## Roadmap
 
 1. Stabilizzare la regia, la TV e il motore dei tabelloni.
-2. Rifinire UI responsive, animazioni, ruota e scenografie delle manche.
-3. Implementare le meccaniche complete di Triplete, CruciRuota e Ruota delle Meraviglie.
-4. Integrare audio/video e testare l'intera puntata.
+2. Rifinire UI responsive, animazioni e scenografie delle manche; confermare i valori della ruota.
+3. Provare CruciRuota, Triplete e Ruota delle Meraviglie sul setup reale.
+4. Caricare il video finale, testare la puntata completa e il telecomando TV.
 5. Predisporre la pubblicazione su GitHub Pages **solo quando autorizzata**.

@@ -1,0 +1,10 @@
+node_modules/
+.env
+.env.*
+Rita Pavone - Viva la pappa col pomodoro (Official Audio).mp3
+media/finale.mp4
+
+.playwright-mcp/
+.agents/
+skills-lock.json
+.kilo/plans/
