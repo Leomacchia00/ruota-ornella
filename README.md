@@ -8,7 +8,7 @@ Webapp per una puntata a sorpresa in occasione della laurea di Ornella in Tecnol
 
 La [roadmap completa v0.3–v1.0](docs/ROADMAP.md) contiene la scaletta ufficiale, le decisioni confermate e i criteri di completamento.
 
-**In sviluppo:** la TV adatta la larghezza delle tessere, la ruota ha rotazione/decelerazione e sospensione del risultato, e la soluzione completa viene rivelata subito senza flip. Il Round Musicale usa ora l'audio locale condiviso fra regia e TV; il video finale è una pagina segnaposto. Restano la prova responsive sul televisore reale e il test del telecomando/browser HITACHI.
+**In sviluppo:** la TV adatta la larghezza delle tessere, la ruota ha rotazione/decelerazione e sospensione del risultato, e la soluzione completa si rivela con flip simultaneo e onda "ola". Il Round Musicale usa l'audio locale condiviso fra regia e TV; il video finale è una pagina segnaposto. Effetti sonori sintetizzati via Web Audio (nessun file da licenziare) e grafica ispirata al game show sono attivi sulla TV. Restano la prova responsive sul televisore reale e il test del telecomando/browser HITACHI.
 
 **Nota:** il server locale anticipa la sincronizzazione necessaria per questa modalità TV. Non usa GitHub Pages né un servizio cloud.
 
@@ -23,9 +23,10 @@ Questa è la prima versione HTML/CSS/JavaScript già realizzata. Prima di migrar
 - Annulla, reset, schermo neutro (PANIC), montepremi persistente, penalità in punti e ruota numerica configurabile a 24 settori
 - Express con bancarotta totale, Round Musicale con obiettivo frase e Triplete/Superfast avviabili con Start
 - CruciRuota a incroci e tre tabelloni della Ruota delle Meraviglie con un unico timer finale da 60 secondi
-- Tabelloni TV dimensionati sulle righe effettive; lettere di gioco rivelate in sequenza con flip alternati L→R / R→L
-- Ruota con animazione di 2,4 secondi, sospensione di 0,8 secondi e risultato nascosto fino al termine
-- Soluzione completa rivelata immediatamente, senza animazioni residue
+- Tabelloni TV dimensionati sulle righe effettive; lettere di gioco rivelate in sequenza con flip alternati L→R / R→L; reveal e Meraviglie con flip simultaneo + onda "ola"
+- Ruota con animazione di 2,4 secondi, sospensione di 0,8 secondi, risultato nascosto fino al termine, palette cromatica da game show, bulbi perimetrali e "toc" a ogni spicchio
+- Effetti sonori sintetizzati (Web Audio, zero asset esterni): lettera presente/assente, vocale, soluzione giusta/sbagliata, bancarotta, ticchettio finale e buzzer delle Meraviglie
+- Grafica TV da game show: tessere verde fluo con lettere bianche, luci perimetrali animate (dorate alla soluzione), raggi "sunburst" dietro il tabellone, montepremi a cifre dorate con conteggio animato, wipe dorato al cambio manche, scintille sui titoli delle Meraviglie
 - Wonder 2: `VERSO L'INFINITO E OLTRE!`, con prima/ultima lettera per ogni run di lettere
 - Diagnostica browser e client TV legacy con polling HTTP per browser datati
 - Audio del Round Musicale servito dal computer host ai browser collegati, con play/stop dalla regia e sblocco manuale se la TV blocca l'autoplay

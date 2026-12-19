@@ -16,6 +16,7 @@ const STATIC_ASSETS = new Map([
   ['/board-engine.js', ['board-engine.js', 'text/javascript; charset=utf-8']],
   ['/client/board-flips.js', ['client/board-flips.js', 'text/javascript; charset=utf-8']],
   ['/client/wheel-motion.js', ['client/wheel-motion.js', 'text/javascript; charset=utf-8']],
+  ['/client/sfx.js', ['client/sfx.js', 'text/javascript; charset=utf-8']],
   ['/client/boot.js', ['client/boot.js', 'text/javascript; charset=utf-8']],
   ['/client/tv-legacy.js', ['client/tv-legacy.js', 'text/javascript; charset=utf-8']],
   ['/diagnostic.html', ['diagnostic.html', 'text/html; charset=utf-8']],

@@ -15,6 +15,7 @@
   var audioError = '';
   var audioUnlockNeeded = false;
   var audioRound = -1;
+  var sfx = window.RuotaSfx ? window.RuotaSfx.createSfx({reducedMotion: reducedMotion}) : null;
   var previousBoardKey = '';
   var previousVisible = [];
   var previousSolved = false;
@@ -321,17 +322,49 @@
 
   function startMotionTicker() {
     if (motionTimer || !motion) return;
+    var lastTickIndex = -1;
     motionTimer = setInterval(function () {
       var update = motion.update();
       if (update.finished) {
         clearInterval(motionTimer);
         motionTimer = null;
         spinPending = false;
+        if (sfx) sfx.play('land');
         render();
         return;
       }
+      var angle = motion.angle();
+      if (sfx && snapshot && snapshot.wheel && snapshot.wheel.segments && snapshot.wheel.segments.length) {
+        var step = 360 / snapshot.wheel.segments.length;
+        var index = Math.floor(((angle % 360) + 360) % 360 / step);
+        if (index !== lastTickIndex) { lastTickIndex = index; sfx.play('tick'); }
+      }
       updateMotionDom();
     }, 50);
+  }
+
+  function sfxSyncLegacy(previous, current) {
+    if (!sfx || !current) return;
+    if (current.index !== (previous && previous.index)) sfx.play('swoosh');
+    var before = previous && previous.letters ? previous.letters : [];
+    var after = current.letters || [];
+    var fresh = null;
+    for (var i = 0; i < after.length; i++) if (before.indexOf(after[i]) === -1) { fresh = after[i]; break; }
+    if (fresh) {
+      var previousVisible = previous ? visibleIndexes(previous.board) : [];
+      var currentVisible = visibleIndexes(current.board);
+      var newVisible = 0;
+      for (var j = 0; j < currentVisible.length; j++) if (previousVisible.indexOf(currentVisible[j]) === -1) newVisible++;
+      if (newVisible > 0) sfx.play('hit');
+      else if ('AEIOU'.indexOf(fresh) !== -1) sfx.play('vowel');
+      else sfx.play('miss');
+    }
+    var beforeStatus = previous && previous.status ? previous.status : {};
+    var afterStatus = current.status || {};
+    if (!beforeStatus.solved && afterStatus.solved) sfx.play('correct');
+    if (!beforeStatus.penaltyRemaining && afterStatus.penaltyRemaining) sfx.play('wrong');
+    if (!beforeStatus.eliminated && afterStatus.eliminated) sfx.play('bankrupt');
+    if (!beforeStatus.wonderFailed && afterStatus.wonderFailed) sfx.play('buzzer');
   }
 
   function receive(data) {
@@ -343,6 +376,7 @@
     snapshot = data;
     connected = true;
     syncLegacyAudio(data);
+    sfxSyncLegacy(previous, data);
     if (data.wheel && data.wheel.enabled && previous && previous.wheel) {
       if (data.wheel.angle > previous.wheel.angle && (data.wheel.pendingValue || data.wheel.sector)) {
         if (motion) {
@@ -407,6 +441,9 @@
   window.onerror = function (message) {
     showError('Errore JavaScript: ' + message + '. Apri la diagnostica per verificare il browser.');
   };
+
+  document.addEventListener('click', function () { if (sfx) sfx.unlock(); });
+  document.addEventListener('keydown', function () { if (sfx) sfx.unlock(); });
 
   if (window.location.hash !== '#tv') {
     app.innerHTML = '<div class="panel"><h1>LA RUOTA DELLA FORTUNA</h1><p>Speciale laurea Ornella</p>' +

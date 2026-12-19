@@ -22,7 +22,7 @@
 - [x] Wonder 2: edge letters reveal all together at Start instead of one by one
 - [x] Wonder 3: −1s penalty confirmed live on TV with redacted feedback message field (`feedback` in TV projection)
 - [x] Final video placeholder: after a correct Wonder 3 solve the TV scene `video` renders an empty dark page until the real video file is provided
-- [ ] Sound/graphics polish proposals (Points 6-7) reviewed with the user; original Wheel of Fortune sounds are third-party copyrighted assets — prefer royalty-free lookalikes
+- [x] Sound/graphics polish (branch `feature/polish-audio-visual`): Web Audio synthesized SFX on TV (wheel ticks, landing, letter hit/miss, vowel, correct fanfare+applause, wrong buzz, bankrupt slide, Wonder last-10s tock + buzzer, round swoosh), show-style graphics (green fluorescent tiles, marching chase lights turning gold on solve, wheel show palette with gold rim/bulbs/silver hub, sunburst rays, gold seven-segment score with animated count-up, golden scene wipe, Wonder title sparkles), parity in the legacy TV client
 - [ ] Manual acceptance: check TV fit at full resolution on the real HITACHI set (`/diagnostic.html`) and verify physical remote center/OK behavior
 - [ ] User asset: replace official "Viva la pappa col pomodoro" audio with an authorized instrumental version
 - [ ] Final checkpoint: automated checks green, TV/Wonder flow rehearsal, Pages remains manual-only
