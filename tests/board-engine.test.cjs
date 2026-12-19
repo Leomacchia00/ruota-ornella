@@ -1,14 +1,9 @@
 /* node --test tests/board-engine.test.cjs */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 require('../board-engine.js');
 const board = globalThis.RuotaBoard;
-const source = fs.readFileSync(path.join(__dirname, '../game.js'),'utf8');
-const match = source.match(/const ROUNDS = (\[[\s\S]*?\]);\s*const ALPHABET/);
-assert.ok(match, 'Canonical round data must be present in game.js');
-const ROUNDS = Function('return (' + match[1] + ')')();
+const {ROUNDS} = require('../server/game-data.js');
 test('all 13 round phrases wrap without splitting, dropping or reordering words', ()=>{
   assert.equal(ROUNDS.length,13);
   ROUNDS.forEach(([name,,phrase])=>{
@@ -66,6 +61,13 @@ test('solved boards reveal every letter and escape visible aria labels',()=>{
   assert.ok(html.includes('>&lt;</span>'));
   assert.ok(html.includes('&gt;</span>'));
   assert.ok(!html.includes('lettera nascosta'));
+});
+test('only newly revealed cells receive sequential 600ms flips in the requested direction',()=>{
+  const html=board.render('MAMMA',{letters:['M'],flipIndexes:[0,2,3],flipDirection:'rtl'});
+  assert.equal((html.match(/tile--flip/g)||[]).length,3);
+  assert.deepEqual([...html.matchAll(/--flip-delay:(\d+)ms/g)].map(match=>Number(match[1])),[1200,600,0]);
+  const withoutFlip=board.render('MAMMA',{letters:['M']});
+  assert.ok(!withoutFlip.includes('tile--flip'));
 });
 test('edge mode reveals only first and last letters in each word',()=>{
   const html=board.render('CASA È BELLA',{mode:'edges',letters:[]});

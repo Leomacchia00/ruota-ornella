@@ -20,6 +20,19 @@ jobs:
       - name: Syntax check
         run: |
           node --check board-engine.js
-          node --check game.js
-      - name: Board engine unit tests
-        run: node --test tests/board-engine.test.cjs
+          node --check wheel-rules.js
+          node --check client/session-client.js
+          node --check client/tv-remote.js
+          node --check client/board-flips.js
+          node --check client/wheel-motion.js
+          node --check client/boot.js
+          node --check client/tv-legacy.js
+          node --check diagnostic.js
+          node --check client/game-client.js
+          node --check server.js
+          node --check server/game-data.js
+          node --check server/projections.js
+          node --check server/match.js
+          node --check server/persistence.js
+      - name: Unit and local server integration tests
+        run: node --test tests/board-engine.test.cjs tests/board-flips.test.cjs tests/wheel-motion.test.cjs tests/wheel-rules.test.cjs tests/server-projections.test.cjs tests/server-http.test.cjs tests/server-match.test.cjs tests/server-persistence.test.cjs tests/session-client.test.cjs tests/lan-address.test.cjs tests/tv-remote.test.cjs

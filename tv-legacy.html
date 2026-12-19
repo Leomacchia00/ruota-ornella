@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Ruota Ornella — TV legacy</title>
+  <style>
+    html,body{margin:0;padding:0;background:#142338;color:#f5f1e5;font-family:Arial,sans-serif}
+    body{padding:18px;line-height:1.35}h1,h2,h3{color:#d4b36b;margin:8px 0}h1{font-size:30px}h2{font-size:21px}
+    a{color:#d4b36b}.muted{color:#a9b8c8}.panel{background:#20334a;border:1px solid #52677d;border-radius:10px;padding:16px;margin:12px 0}
+    .tv-layout{display:block}.tv-board-panel{text-align:center}.tv-wheel-panel{text-align:center;margin-top:18px}
+    .line{display:block;text-align:center;margin:7px 0;white-space:nowrap}.word{display:inline-block;white-space:nowrap;margin:0 5px}
+    .tile{display:inline-block;width:25px;height:34px;line-height:34px;margin:1px;border:1px solid #829b60;border-radius:3px;background:#354b2b;color:#f5f1e5;font-weight:bold;text-align:center;vertical-align:top}
+    .tile.open{background:#f5f1e5;color:#142338}.tile.empty{border:0;background:transparent}.tile--punct{background:transparent;border:0;color:#d4b36b}
+    .tile.tile--flip{animation:tile-flip .6s ease both;animation-delay:var(--flip-delay,0ms)}
+    @keyframes tile-flip{from{transform:rotateY(90deg);opacity:.3}to{transform:rotateY(0);opacity:1}}
+    .legacy-board.ola .tile.open{animation:tile-wave .55s ease both;animation-delay:var(--wave-delay,0ms)}
+    @keyframes tile-wave{0%{transform:translateY(0)}35%{transform:translateY(-16%)}70%{transform:translateY(4%)}100%{transform:translateY(0)}}
+    @media(prefers-reduced-motion:reduce){.tile.tile--flip,.legacy-board.ola .tile.open{animation:none}}
+    .wheel{width:220px;height:220px;margin:14px auto;border:6px solid #d4b36b;border-radius:50%;background:#354b2b;color:#f5f1e5;display:table;text-align:center;box-shadow:0 8px 20px #080b13}
+    .wheel span{display:table-cell;vertical-align:middle;font-size:24px;font-weight:bold}.wheel-values{margin:8px auto;max-width:500px;color:#d4b36b;font-size:13px}
+    button{font-family:Arial,sans-serif;font-size:20px;min-height:52px;padding:12px 20px;background:#354b2b;color:#fff;border:2px solid #d4b36b;border-radius:8px;cursor:pointer}
+    button:focus{outline:4px solid #f5f1e5;outline-offset:3px}button:disabled{opacity:.45}.result{color:#d4b36b;font-size:22px;font-weight:bold;min-height:32px}
+    .status{color:#a9b8c8}.score{font-size:24px;color:#d4b36b;font-weight:bold}.footer{margin-top:18px;color:#a9b8c8;font-size:13px}
+    @media(min-width:900px){.tv-layout{display:table;width:100%}.tv-board-panel{display:table-cell;width:68%;vertical-align:middle}.tv-wheel-panel{display:table-cell;width:32%;vertical-align:middle}.tile{width:34px;height:46px;line-height:46px;font-size:22px}}
+  </style>
+</head>
+<body>
+  <div id="app"><h1>Ruota Ornella</h1><p>Collegamento al server locale…</p></div>
+  <audio id="legacy-audio" preload="none" aria-hidden="true"></audio>
+  <script src="./client/wheel-motion.js"></script>
+  <script src="./client/tv-legacy.js"></script>
+</body>
+</html>

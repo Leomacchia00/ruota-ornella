@@ -58,14 +58,23 @@
   function render(phrase, options) {
     const opts = options || {};
     const data = layout(phrase, opts.maxUnits);
+    const flipIndexes = new Set((Array.isArray(opts.flipIndexes) ? opts.flipIndexes : []).map(Number).filter(Number.isInteger));
+    const flipTogether = Boolean(opts.flipTogether);
+    const flipOrder = new Map(Array.from(flipIndexes)
+      .sort((a, b) => opts.flipDirection === 'rtl' ? b - a : a - b)
+      .map((cellIndex, order) => [cellIndex, order]));
+    let letterCellIndex = 0;
     const words = data.lines.map(function (line) {
       return '<div class="line">' + line.map(function (word) {
         const chars = Array.from(word);
         return '<div class="word">' + chars.map(function (char, index) {
           const visible = isVisible(char, index, chars.length, opts);
           const isPunctuation = !isLetter(char);
-          return '<span class="tile' + (visible ? ' open' : '') + (isPunctuation ? ' tile--punct' : '') +
-            '" aria-label="' + (visible ? escapeHtml(char) : 'lettera nascosta') + '">' +
+          const cellIndex = isPunctuation ? null : letterCellIndex++;
+          const flip = cellIndex !== null && visible && flipIndexes.has(cellIndex);
+          return '<span class="tile' + (visible ? ' open' : '') + (isPunctuation ? ' tile--punct' : '') + (flip ? ' tile--flip' : '') +
+            '" aria-label="' + (visible ? escapeHtml(char) : 'lettera nascosta') + '"' +
+            (flip ? ' style="--flip-delay:' + (flipTogether ? 0 : flipOrder.get(cellIndex) * 600) + 'ms"' : '') + '>' +
             (visible ? escapeHtml(char) : '') + '</span>';
         }).join('') + '</div>';
       }).join('') + '</div>';
