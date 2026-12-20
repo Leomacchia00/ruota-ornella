@@ -9,6 +9,8 @@
   const Session = window.RuotaSessionClient;
   const Remote = window.RuotaTvRemote;
   const SfxModule = window.RuotaSfx;
+  const WHEEL_RESULT_HERO_MS = 1400;
+  const TICK_MIN_INTERVAL_MS = 40;
   const app = document.getElementById('app');
   if (!Board || !BoardFlips || !WheelMotion || !Rules || !Session || !Remote || !app) throw new Error('Client modules must load before game-client.js');
 
@@ -25,6 +27,14 @@
   let localMessage = '';
   let lastSnapshotAt = Date.now();
   let spinPending = false;
+  let wheelFinishTimer = null;
+  let wheelHeroTimer = null;
+  let wheelHero = null;
+  let wheelResultFlyerSpinId = 0;
+  let wheelResultFlyer = null;
+  let wheelResultFlyerAnimation = null;
+  let wheelResultFlyerDock = null;
+  let wheelResultFlyerTimer = null;
   let mobileRoundsOpen = false;
   let lastRenderedScene = '';
   let previousBoardKey = '';
@@ -41,11 +51,15 @@
   let audioMediaState = 'stopped';
   let audioError = '';
   let audioUnlockNeeded = false;
+  let lastAudioTestId = null;
   const sfx = SfxModule ? SfxModule.createSfx({reducedMotion: reducedMotion}) : null;
   let sfxPrevious = null;
   let lastTockSecond = -1;
-  let lastWheelTickIndex = -1;
   let previousScore = null;
+  let lastTickPlayedAt = 0;
+  let wheelFrameScheduled = false;
+  let lastWheelSectorIndex = -1;
+  let spinTransitionArmed = false;
 
   function escapeHtml(value) {
     return String(value).replace(/[&<>"']/g, char => ({
@@ -55,7 +69,7 @@
 
   function runSceneWipe(previous, current) {
     if (reducedMotion) return;
-    if (!current || current.scene !== 'board') return;
+    if (!previous || !current || current.scene !== 'board') return;
     if (previous && previous.index === current.index && previous.scene === 'board') return;
     const wipe = document.createElement('div');
     wipe.className = 'scene-wipe';
@@ -68,8 +82,51 @@
     return 'AEIOU'.indexOf(Rules.normalize(letter)) !== -1;
   }
 
+  function audioOutputRole(snapshot) {
+    return snapshot && snapshot.audioOutput === 'regia' ? 'regia' : 'tv';
+  }
+
+  function reportAudioStatus(ready) {
+    if (!role) return;
+    fetch('/api/audio-status', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ready: Boolean(ready)})
+    }).catch(() => {});
+  }
+
+  function unlockLocalAudio() {
+    if (!sfx || (state && role !== audioOutputRole(state))) return;
+    sfx.unlock(true).then(ready => {
+      reportAudioStatus(ready);
+      if (state) render();
+    });
+  }
+
+  function syncAudioTest(snapshot) {
+    if (!snapshot || !sfx) return;
+    const testId = Number.isInteger(snapshot.audioTestId) ? snapshot.audioTestId : 0;
+    if (lastAudioTestId === null) {
+      lastAudioTestId = testId;
+      reportAudioStatus(sfx.isReady());
+      return;
+    }
+    if (testId === lastAudioTestId) return;
+    if (testId < lastAudioTestId) {
+      lastAudioTestId = testId;
+      return;
+    }
+    lastAudioTestId = testId;
+    if (role !== audioOutputRole(snapshot)) return;
+    sfx.unlock(false).then(() => {
+      const ready = sfx.isReady();
+      reportAudioStatus(ready);
+      if (ready) sfx.play('test');
+    });
+  }
+
   function syncSfx(previous, current) {
-    if (!sfx || role !== 'tv' || !current) return;
+    if (!sfx || !previous || !current || role !== audioOutputRole(current)) return;
     const previousLetters = new Set(previous && Array.isArray(previous.letters) ? previous.letters : []);
     const currentLetters = Array.isArray(current.letters) ? current.letters : [];
     const newLetter = currentLetters.find(letter => !previousLetters.has(letter)) || '';
@@ -86,6 +143,8 @@
       if (newVisible > 0) sfx.play(current.index === 5 || current.index === 6 || current.index === 7 ? 'beep' : 'hit');
       else if (vowelIn(currentLetters, newLetter)) sfx.play('vowel');
       else sfx.play('miss');
+    } else if (newVisible > 0 && !solvedIn(current) && (current.index === 5 || current.index === 6 || current.index === 7)) {
+      sfx.play('beep');
     }
     if (!previousStatus.solved && currentStatus.solved) sfx.play('correct');
     if (!previousStatus.penaltyRemaining && currentStatus.penaltyRemaining) sfx.play('wrong');
@@ -94,23 +153,11 @@
   }
 
   function sfxTock() {
-    if (!sfx || role !== 'tv' || !state || !state.timer || !state.timer.running) { lastTockSecond = -1; return; }
+    if (!sfx || !state || role !== audioOutputRole(state) || !state.timer || !state.timer.running) { lastTockSecond = -1; return; }
     const remaining = Math.ceil(state.timer.remaining / 1000);
     if (remaining <= 10 && remaining > 0 && remaining !== lastTockSecond) {
       lastTockSecond = remaining;
       sfx.play('tock');
-    }
-  }
-
-  function sfxWheelTick(angle) {
-    if (!sfx || !state || !state.wheel) return;
-    const segments = state.wheel.segments || [];
-    if (!segments.length) return;
-    const step = 360 / segments.length;
-    const index = Math.floor(((angle % 360) + 360) % 360 / step);
-    if (index !== lastWheelTickIndex) {
-      lastWheelTickIndex = index;
-      sfx.play('tick');
     }
   }
 
@@ -154,6 +201,7 @@
     wheelMotion.cancel();
     spinPending = false;
     stopSharedAudio();
+    lastAudioTestId = null;
   }
 
   function stopSharedAudio() {
@@ -184,11 +232,13 @@
     return audio;
   }
 
-  function playSharedAudio() {
+  function playSharedAudio(force) {
+    if (!force && (!state || role !== audioOutputRole(state))) return;
     const element = ensureSharedAudio(state);
     if (!element) return;
     audioError = '';
     audioUnlockNeeded = false;
+    audioMediaState = 'playing';
     const playback = element.play();
     if (playback && typeof playback.catch === 'function') {
       playback.catch(() => {
@@ -200,6 +250,11 @@
   }
 
   function syncSharedAudio(snapshot) {
+    if (!snapshot) return;
+    if (role !== audioOutputRole(snapshot)) {
+      stopSharedAudio();
+      return;
+    }
     const element = ensureSharedAudio(snapshot);
     if (!element) return;
     const nextState = snapshot.media === 'playing' ? 'playing' : 'stopped';
@@ -213,12 +268,13 @@
     if (!snapshot || snapshot.index !== 4) return '';
     if (!snapshot.audioAvailable) return 'Brano non trovato sul computer host.';
     if (audioError) return audioError;
-    return snapshot.media === 'playing' ? 'Brano in riproduzione condiviso.' : 'Brano pronto; la regia può avviarlo.';
+    const output = audioOutputRole(snapshot) === 'tv' ? 'TV' : 'Regia';
+    return snapshot.media === 'playing' ? 'Brano in riproduzione su ' + output + '.' : 'Brano pronto; uscita audio su ' + output + '.';
   }
 
   function mediaPanel(snapshot, tv = false) {
     if (!snapshot || snapshot.index !== 4) return '';
-    const unlock = audioUnlockNeeded || (tv && snapshot.media === 'playing' && audio && audio.paused)
+    const unlock = audioUnlockNeeded || (tv && audioOutputRole(snapshot) === 'tv' && snapshot.media === 'playing' && audio && audio.paused)
       ? button('Attiva audio', 'audio-unlock', 'gold', !connected)
       : '';
     if (tv) {
@@ -415,11 +471,11 @@
     if (board.mode === 'crossword') {
       const width = Math.max(1, ...board.rows.map(row => row.length));
       const cells = board.rows.map(row => row.map(cell => cellMarkup(cell, board)).join('')).join('');
-      return '<div class="board' + solvedClass + '"><div class="cross" style="--cross-columns:' + width + ';grid-template-columns:repeat(' + width + ',auto)">' + cells + '</div></div>';
+      return '<div class="board' + solvedClass + '">' + Board.lights() + '<div class="cross" style="--cross-columns:' + width + ';grid-template-columns:repeat(' + width + ',auto)">' + cells + '</div></div>';
     }
     const lines = board.rows.map(line => '<div class="line">' + line.map(word => '<span class="word">' + word.map(cell => cellMarkup(cell, board)).join('') + '</span>').join('') + '</div>').join('');
     const columns = Math.max(1, Number(board.columns) || 23);
-    return '<div class="board board--puzzle' + solvedClass + '" style="--board-columns:' + columns + '">' + lines + '</div>';
+    return '<div class="board board--puzzle' + solvedClass + '" style="--board-columns:' + columns + '">' + Board.lights() + lines + '</div>';
   }
 
   function crosswordForRegia(phrase, letters, solved) {
@@ -476,7 +532,7 @@
       }
       grid.push(row);
     }
-    return '<div class="board"><div class="cross" style="grid-template-columns:repeat(' + (maxX - minX + 1) + ',auto)">' + grid.join('') + '</div></div>';
+    return '<div class="board">' + Board.lights() + '<div class="cross" style="grid-template-columns:repeat(' + (maxX - minX + 1) + ',auto)">' + grid.join('') + '</div></div>';
   }
 
   function roundBoard(snapshot, view) {
@@ -522,6 +578,30 @@
     return 'ORNELLA';
   }
 
+  function wheelResultCard(result, view) {
+    if (!result) return '';
+    const viewClass = view === 'tv' ? ' tv-result-dock' : ' regia-wheel-result-dock';
+    if (result.status === 'pending') {
+      return '<div class="wheel-result-dock' + viewClass + ' wheel-result-dock--pending" role="status" aria-live="polite" aria-atomic="true">' +
+        '<span class="wheel-result-label">PUNTI IN GIOCO</span><strong>' + formatPoints(result.value) + '</strong><span>in attesa di consonante</span></div>';
+    }
+    if (result.status === 'hit') {
+      return '<div class="wheel-result-dock' + viewClass + ' wheel-result-dock--hit" role="status" aria-live="polite" aria-atomic="true">' +
+        '<span class="wheel-result-label">CONSONANTE ' + escapeHtml(result.letter) + ' · ' + result.occurrences + ' ' + (result.occurrences === 1 ? 'LETTERA' : 'LETTERE') + '</span>' +
+        '<strong>' + formatPoints(result.value) + ' × ' + result.occurrences + ' = ' + formatPoints(result.earned) + '</strong><span>punti guadagnati</span></div>';
+    }
+    if (result.status === 'bankrupt') {
+      return '<div class="wheel-result-dock' + viewClass + ' wheel-result-dock--bankrupt" role="status" aria-live="polite" aria-atomic="true">' +
+        '<span class="wheel-result-label">EXPRESS</span><strong>BANCAROTTA</strong><span>montepremi azzerato</span></div>';
+    }
+    return '<div class="wheel-result-dock' + viewClass + ' wheel-result-dock--miss" role="status" aria-live="polite" aria-atomic="true">' +
+      '<span class="wheel-result-label">CONSONANTE ' + escapeHtml(result.letter) + ' ASSENTE</span><strong>−' + formatPoints(result.penalty) + '</strong><span>punti di penalità</span></div>';
+  }
+
+  function wheelResultHero(result) {
+    return '<div class="wheel-result-hero" data-wheel-result-hero><span>È USCITO</span><strong>' + formatPoints(result.value) + '</strong><small>PUNTI</small></div>';
+  }
+
   function stage(snapshot, view) {
     const scene = snapshot.scene || 'board';
     const key = scene + ':' + snapshot.index + ':' + view;
@@ -531,8 +611,11 @@
     if (scene === 'board') {
       const timerText = isFinal(snapshot) ? ' · <span class="time">' + formatTime(remaining()) + '</span>' : '';
       const feedback = view === 'tv' && snapshot.feedback ? ' · <span class="tv-feedback">' + escapeHtml(snapshot.feedback) + '</span>' : '';
+      const wheelResult = view === 'regia' && snapshot.wheel && snapshot.wheel.lastResult
+        ? wheelResultCard(snapshot.wheel.lastResult, 'regia')
+        : '';
       content = '<h1>' + escapeHtml(snapshot.round.title) + '</h1><h2>' + escapeHtml(snapshot.round.hint) + '</h2>' + roundBoard(snapshot, view) +
-        '<p>' + escapeHtml(instruction(snapshot)) + feedback + timerText + '</p>';
+        (wheelResult || '<p>' + escapeHtml(instruction(snapshot)) + feedback + timerText + '</p>');
     }
     const roundClass = scene === 'board' ? ' stage--round-' + snapshot.index : '';
     return '<section class="stage stage--' + escapeHtml(scene) + roundClass + (entering ? ' stage-enter' : '') + '" aria-live="polite">' + content + '</section>';
@@ -545,16 +628,46 @@
 
   function renderHome() {
     app.id = 'app';
-    app.innerHTML = '<main class="home-shell"><header class="home-header"><span class="home-seal">RUOTA / SPECIALE ORNELLA</span><span class="home-confidential">Edizione riservata</span></header><section class="home-content" aria-labelledby="home-title"><p class="eyebrow">Tecnologie Alimentari · Università di Firenze</p><h1 id="home-title">LA RUOTA<br><span>DELLA FORTUNA</span></h1><p class="home-subtitle">Una puntata speciale per Ornella</p><p class="home-context">La festa di laurea diventa una serata da quiz.</p><div class="home-actions"><button class="home-card home-card--primary" data-action="open-regia"><span class="home-number" aria-hidden="true">01</span><span class="home-card-copy"><strong>Apri la regia</strong><small>Prepara e conduci la partita</small></span><span class="home-arrow" aria-hidden="true">→</span></button><button class="home-card" data-action="open-tv"><span class="home-number" aria-hidden="true">02</span><span class="home-card-copy"><strong>Apri lo schermo TV</strong><small>Collega il browser TV alla partita</small></span><span class="home-arrow" aria-hidden="true">→</span></button></div></section><footer class="home-footer"><span>Regia e TV condividono la partita sulla Wi-Fi locale.</span><span>Progetto privato · Non pubblicare su Pages</span></footer></main>';
+    app.innerHTML = '<main class="home-shell"><header class="home-header"><span class="home-seal">RUOTA / SPECIALE ORNELLA</span><span class="home-confidential">Edizione riservata</span></header><section class="home-content" aria-labelledby="home-title"><p class="eyebrow">Tecnologie Alimentari · Università di Firenze</p><h1 id="home-title">LA RUOTA<br><span>DELLA FORTUNA</span></h1><p class="home-subtitle">Una puntata speciale per Ornella</p><p class="home-context">La festa di laurea diventa una serata da quiz.</p><div class="home-actions"><button class="home-card home-card--primary" data-action="open-regia"><span class="home-number" aria-hidden="true">01</span><span class="home-card-copy"><strong>Apri la regia</strong><small>Prepara e conduci la partita</small></span><span class="home-arrow" aria-hidden="true">→</span></button><button class="home-card" data-action="open-tv"><span class="home-number" aria-hidden="true">02</span><span class="home-card-copy"><strong>Apri lo schermo TV</strong><small>Collega il browser TV alla partita</small></span><span class="home-arrow" aria-hidden="true">→</span></button></div></section><footer class="home-footer"><span>Regia e TV condividono la partita sulla Wi-Fi locale.</span><span>Progetto privato · Non pubblicare su Pages</span><div class="home-recovery"><small>Sblocca ruoli rimasti sospesi senza azzerare la partita.</small><button type="button" class="home-reset-button" data-action="reset-connections">Resetta connessioni</button></div></footer></main>';
   }
 
+  async function resetConnections() {
+    if (!window.confirm('Scollegare tutti i browser Regia e TV? La partita e il punteggio resteranno invariati; dovrete riaprire i ruoli dai dispositivi.')) return;
+    const resetButton = document.querySelector('[data-action="reset-connections"]');
+    if (resetButton) resetButton.disabled = true;
+    try {
+      const response = await fetch('/api/session/reset', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({confirm: true})
+      });
+      const result = await response.json();
+      if (!response.ok || !result.reset) throw new Error(result.error || 'Reset connessioni non riuscito');
+      window.alert('Connessioni azzerate. Riapri Regia sul telefono e TV sugli schermi. La partita è rimasta invariata.');
+    } catch (error) {
+      window.alert('Impossibile resettare le connessioni: ' + (error && error.message || 'server non raggiungibile'));
+    } finally {
+      if (resetButton) resetButton.disabled = false;
+    }
+  }
+
+  let regiaBusyUntil = 0;
+  let regiaHoldAngle = null;
+  let regiaSpinTimer = null;
+
   function wheelBusy() {
-    return spinPending || wheelMotion.getState().active;
+    if (role === 'tv') return spinPending || wheelMotion.getState().active;
+    return Date.now() < regiaBusyUntil;
   }
 
   function wheelStatusText(wheel) {
-    const motionState = wheelMotion.getState();
-    if (motionState.active) return motionState.phase === 'suspense' ? 'Il risultato sta arrivando…' : 'La ruota sta girando…';
+    if (wheelBusy()) {
+      if (role === 'tv') {
+        const motionState = wheelMotion.getState();
+        return motionState.phase === 'suspense' ? 'Il risultato sta arrivando…' : 'La ruota sta girando…';
+      }
+      return 'La ruota sta girando…';
+    }
     if (spinPending) return 'In attesa del risultato…';
     if (wheel && wheel.pendingValue) return formatPoints(wheel.pendingValue) + ' punti in attesa';
     if (wheel && wheel.sector) return formatPoints(wheel.sector) + ' punti';
@@ -562,10 +675,13 @@
   }
 
   function wheelPresentation(wheel) {
-    const motionState = wheelMotion.getState();
     const busy = wheelBusy();
+    const motionState = wheelMotion.getState();
+    const angle = role === 'tv'
+      ? (motionState.active ? wheelMotion.angle() : Number(wheel.angle) || 0)
+      : (busy && regiaHoldAngle !== null ? regiaHoldAngle : Number(wheel.angle) || 0);
     return {
-      angle: motionState.active ? wheelMotion.angle() : Number(wheel.angle) || 0,
+      angle: angle,
       pendingValue: busy ? 0 : wheel.pendingValue,
       sector: busy ? '' : wheel.sector,
       busy: busy
@@ -576,33 +692,188 @@
     if (!nextWheel || !nextWheel.enabled) {
       wheelMotion.cancel();
       spinPending = false;
+      regiaBusyUntil = 0;
+      regiaHoldAngle = null;
+      if (regiaSpinTimer) clearTimeout(regiaSpinTimer);
+      regiaSpinTimer = null;
+      if (wheelFinishTimer) clearTimeout(wheelFinishTimer);
+      wheelFinishTimer = null;
       return;
     }
     const motionState = wheelMotion.getState();
-    if (motionState.active && motionState.targetAngle !== nextWheel.angle) {
+    if (motionState.active && (!nextWheel.pendingValue || motionState.targetAngle !== nextWheel.angle)) {
       wheelMotion.cancel();
       spinPending = false;
+      if (wheelFinishTimer) clearTimeout(wheelFinishTimer);
+      wheelFinishTimer = null;
     }
-    if (previousWheel && nextWheel.angle > previousWheel.angle && (nextWheel.pendingValue || nextWheel.sector)) {
-      wheelMotion.start(previousWheel.angle, nextWheel.angle, {sector: nextWheel.sector, pendingValue: nextWheel.pendingValue});
-      spinPending = true;
+    if (previousWheel && nextWheel.angle > previousWheel.angle && nextWheel.pendingValue && nextWheel.motion) {
+      if (role === 'tv') {
+        wheelMotion.start(previousWheel.angle, nextWheel.angle, {sector: nextWheel.sector, pendingValue: nextWheel.pendingValue}, nextWheel.motion);
+        lastWheelSectorIndex = -1;
+        spinTransitionArmed = false;
+        spinPending = true;
+        startWheelFrameLoop();
+        return;
+      }
+      regiaHoldAngle = previousWheel.angle;
+      regiaBusyUntil = Date.now() + nextWheel.motion.durationMs + 150;
+      if (regiaSpinTimer) clearTimeout(regiaSpinTimer);
+      regiaSpinTimer = setTimeout(() => {
+        regiaSpinTimer = null;
+        regiaBusyUntil = 0;
+        regiaHoldAngle = null;
+        render();
+      }, nextWheel.motion.durationMs + 150);
     }
   }
 
-  function tickWheelMotion() {
-    const update = wheelMotion.update();
-    if (update.finished) {
-      spinPending = false;
-      if (sfx && role === 'tv') sfx.play('land');
+  function animatePegHit(hit) {
+    const deflection = hit ? Math.min(14, 4 + Math.max(0, Number(hit.speedBefore) || 0) / 260) : 9;
+    document.querySelectorAll('.wheel-pointer').forEach(pointer => {
+      pointer.style.setProperty('--peg-deflection', deflection + 'deg');
+      pointer.classList.remove('wheel-pointer--hit');
+      void pointer.offsetWidth;
+      pointer.classList.add('wheel-pointer--hit');
+    });
+  }
+
+  function syncWheelHero(snapshot) {
+    const result = snapshot && snapshot.wheel && snapshot.wheel.lastResult;
+    if (wheelHero && result && result.spinId === wheelHero.spinId && result.status === 'pending') return;
+    if (!wheelHero && wheelResultFlyer && result && result.spinId === wheelResultFlyerSpinId && result.status === 'pending') return;
+    if (wheelHeroTimer) clearTimeout(wheelHeroTimer);
+    if (wheelResultFlyerTimer) clearTimeout(wheelResultFlyerTimer);
+    wheelHeroTimer = null;
+    wheelResultFlyerTimer = null;
+    wheelHero = null;
+    if (wheelResultFlyerAnimation) wheelResultFlyerAnimation.cancel();
+    if (wheelResultFlyer) wheelResultFlyer.remove();
+    if (wheelResultFlyerDock) wheelResultFlyerDock.classList.remove('wheel-result-dock--flight-target');
+    wheelResultFlyer = null;
+    wheelResultFlyerAnimation = null;
+    wheelResultFlyerDock = null;
+    wheelResultFlyerSpinId = 0;
+  }
+
+  function flyWheelHero(spinId) {
+    wheelHeroTimer = null;
+    const result = state && state.wheel && state.wheel.lastResult;
+    if (role !== 'tv' || !result || result.spinId !== spinId || result.status !== 'pending') return;
+    const hero = document.querySelector('[data-wheel-result-hero]');
+    if (!hero || reducedMotion) {
+      wheelHero = null;
       if (state) render();
       return;
     }
-    if (!update.active) return;
+    const start = hero.getBoundingClientRect();
+    const flyer = document.createElement('div');
+    flyer.className = 'wheel-result-flyer';
+    flyer.setAttribute('aria-hidden', 'true');
+    flyer.innerHTML = hero.innerHTML;
+    flyer.style.left = start.left + 'px';
+    flyer.style.top = start.top + 'px';
+    flyer.style.width = start.width + 'px';
+    flyer.style.height = start.height + 'px';
+    wheelResultFlyer = flyer;
+    wheelResultFlyerSpinId = spinId;
+    document.body.appendChild(flyer);
+    wheelHero = null;
+    render();
+    const dock = document.querySelector('.tv-result-dock');
+    if (!dock) { flyer.remove(); wheelResultFlyer = null; wheelResultFlyerSpinId = 0; return; }
+    wheelResultFlyerDock = dock;
+    dock.classList.add('wheel-result-dock--flight-target');
+    const target = dock.getBoundingClientRect();
+    const dx = target.left + target.width / 2 - (start.left + start.width / 2);
+    const dy = target.top + target.height / 2 - (start.top + start.height / 2);
+    const scaleX = Math.min(1, target.width / start.width);
+    const scaleY = Math.min(1, target.height / start.height);
+    const transform = 'translate(' + dx + 'px,' + dy + 'px) scale(' + scaleX + ',' + scaleY + ')';
+    const finish = () => {
+      if (wheelResultFlyerTimer) clearTimeout(wheelResultFlyerTimer);
+      wheelResultFlyerTimer = null;
+      flyer.remove();
+      dock.classList.remove('wheel-result-dock--flight-target');
+      if (wheelResultFlyer === flyer) {
+        wheelResultFlyer = null;
+        wheelResultFlyerAnimation = null;
+        wheelResultFlyerDock = null;
+        wheelResultFlyerSpinId = 0;
+      }
+    };
+    requestAnimationFrame(() => {
+      if (typeof flyer.animate === 'function') {
+        const animation = flyer.animate([
+          {transform: 'translate(0,0) scale(1)', opacity: 1},
+          {transform: transform, opacity: .9}
+        ], {duration: 520, easing: 'cubic-bezier(.2,.8,.25,1)'});
+        wheelResultFlyerAnimation = animation;
+        animation.onfinish = finish;
+      } else {
+        flyer.style.transition = 'transform 520ms cubic-bezier(.2,.8,.25,1),opacity 520ms ease';
+        requestAnimationFrame(() => { flyer.style.transform = transform; flyer.style.opacity = '.9'; });
+        wheelResultFlyerTimer = setTimeout(finish, 560);
+      }
+    });
+  }
+
+  function finishWheelMotion() {
+    if (wheelFinishTimer) return;
+    wheelFinishTimer = setTimeout(() => {
+      wheelFinishTimer = null;
+      spinPending = false;
+      const result = state && state.wheel && state.wheel.lastResult;
+      if (role === 'tv' && result && result.status === 'pending') wheelHero = {spinId: result.spinId};
+      if (sfx && state && role === audioOutputRole(state)) sfx.play('land');
+      if (state) render();
+      const spinId = wheelHero && wheelHero.spinId;
+      if (spinId) wheelHeroTimer = setTimeout(() => flyWheelHero(spinId), reducedMotion ? 0 : WHEEL_RESULT_HERO_MS);
+    }, reducedMotion ? 0 : 110);
+  }
+
+  function startWheelFrameLoop() {
+    if (wheelFrameScheduled) return;
+    wheelFrameScheduled = true;
+    requestAnimationFrame(tickWheelFrame);
+  }
+
+  function tickWheelFrame() {
+    const update = wheelMotion.update();
+    if (update.finished) {
+      wheelFrameScheduled = false;
+      lastWheelSectorIndex = -1;
+      finishWheelMotion();
+      return;
+    }
+    if (!update.active) {
+      wheelFrameScheduled = false;
+      return;
+    }
+    const stateInfo = wheelMotion.getState();
+    if (!spinTransitionArmed) {
+      spinTransitionArmed = true;
+      const transition = 'transform ' + stateInfo.durationMs + 'ms cubic-bezier(0.215, 0.61, 0.355, 1)';
+      document.querySelectorAll('.wheel').forEach(element => {
+        element.style.transition = transition;
+        element.style.transform = 'rotate(' + stateInfo.targetAngle + 'deg)';
+      });
+    }
     const angle = wheelMotion.angle();
-    sfxWheelTick(angle);
-    document.querySelectorAll('.wheel').forEach(element => { element.style.transform = 'rotate(' + angle + 'deg)'; });
-    document.querySelectorAll('.wheel-result').forEach(element => { element.textContent = wheelStatusText(state && state.wheel); });
-    document.querySelectorAll('.wheel-hub').forEach(element => { element.textContent = '…'; });
+    if (state && state.wheel && state.wheel.segments && state.wheel.segments.length) {
+      const step = 360 / state.wheel.segments.length;
+      const index = Math.floor(((360 - ((angle % 360) + 360) % 360) % 360) / step);
+      if (index !== lastWheelSectorIndex) {
+        lastWheelSectorIndex = index;
+        const nowMs = performance.now();
+        if (nowMs - lastTickPlayedAt >= TICK_MIN_INTERVAL_MS) {
+          lastTickPlayedAt = nowMs;
+          if (sfx && state && role === audioOutputRole(state)) sfx.play('tick');
+        }
+        animatePegHit(null);
+      }
+    }
+    requestAnimationFrame(tickWheelFrame);
   }
 
   function wheelColors(segments) {
@@ -614,39 +885,48 @@
     }).join(',');
   }
 
-  function labelColor(hex) {
-    const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || '');
-    if (!match) return '#101b26';
-    const channel = value => parseInt(value, 16) / 255;
-    const luminance = 0.2126 * channel(match[1]) + 0.7152 * channel(match[2]) + 0.0722 * channel(match[3]);
-    return luminance > 0.55 ? '#101b26' : '#ffffff';
-  }
-
   function wheelLabels(segments, size) {
     const values = Array.isArray(segments) ? segments : [];
     const step = 360 / Math.max(1, values.length);
-    const radius = Math.round(size * 0.37);
+    const radius = Math.round(size * 0.29);
     return values.map((segment, index) => {
       const angle = index * step + step / 2;
-      const color = labelColor(segment.color);
-      return '<span class="wheel-label" aria-hidden="true" style="color:' + color + ';transform:translate(-50%,-50%) rotate(' + angle.toFixed(2) + 'deg) translateY(-' + radius + 'px) rotate(' + (-angle).toFixed(2) + 'deg)">' + formatPoints(segment.value) + '</span>';
+      return '<span class="wheel-label" aria-hidden="true" style="transform:translate(-50%,-50%) rotate(' + angle.toFixed(2) + 'deg) translateY(-' + radius + 'px) rotate(-90deg)">' + formatPoints(segment.value) + '</span>';
     }).join('');
+  }
+
+  function wheelPegs(segmentCount, size) {
+    const count = Math.max(0, Number(segmentCount) || 0);
+    const radius = Math.round(size * .445);
+    return Array.from({length: count}, (_, index) => {
+      const angle = index * 360 / Math.max(1, count);
+      return '<span class="wheel-peg" aria-hidden="true" style="transform:translate(-50%,-50%) rotate(' + angle.toFixed(2) + 'deg) translateY(-' + radius + 'px)"></span>';
+    }).join('');
+  }
+
+  function wheelPointer() {
+    return '<div class="wheel-pointer" aria-hidden="true"><span class="wheel-pointer-spring"></span><span class="wheel-pointer-body"></span><span class="wheel-pointer-tip"></span></div>';
   }
 
   function wheelMarkup(wheel, variant, canSpin) {
     if (!wheel || !wheel.enabled) return '<div class="wheel-not-used">Ruota numerica non utilizzata in questa manche</div>';
     const segments = wheel.segments || [];
-    const size = variant === 'tv'
-      ? window.innerWidth <= 600 ? Math.min(window.innerWidth * .48, 190) : Math.min(window.innerHeight * .26, window.innerWidth * .27, 270)
-      : 160;
+    const fullscreen = variant === 'tv-fullscreen';
+    const size = fullscreen
+      ? Math.min(window.innerWidth, window.innerHeight) * .82
+      : variant === 'tv'
+        ? window.innerWidth <= 600 ? Math.min(window.innerWidth * .52, 205) : Math.min(window.innerHeight * .29, window.innerWidth * .27, 300)
+        : 180;
     const presentation = wheelPresentation(wheel);
     const disabled = !connected || !canSpin || presentation.busy;
     const hub = presentation.busy ? '…' : presentation.pendingValue ? formatPoints(presentation.pendingValue) : '•';
+    const wheelStep = segments.length ? 360 / segments.length : 15;
     return '<div class="wheel-wrap wheel-wrap--' + variant + (presentation.busy ? ' wheel-wrap--spinning' : '') + '" aria-label="Ruota numerica a 24 spicchi">' +
-      '<div class="wheel" style="transform:rotate(' + presentation.angle + 'deg);background:conic-gradient(' + wheelColors(segments) + ')">' + wheelLabels(segments, size) + '</div>' +
-      '<div class="wheel-pointer" aria-hidden="true"></div><div class="wheel-hub">' + hub + '</div></div>' +
-      '<p class="wheel-result"><strong>' + escapeHtml(wheelStatusText(wheel)) + '</strong></p>' +
-      (variant === 'tv' ? button(presentation.busy ? 'GIRA…' : 'GIRA LA RUOTA', 'tv-spin', 'gold tv-spin-button', disabled, 'Gira la ruota') + '<p class="remote-hint">Seleziona GIRA e premi OK / Invio sul telecomando</p>' : button('Gira', 'spin', '', disabled));
+      '<div class="wheel" style="--wheel-step:' + wheelStep + 'deg;transform:rotate(' + presentation.angle + 'deg);background:conic-gradient(' + wheelColors(segments) + ')">' + wheelPegs(segments.length, size) + wheelLabels(segments, size) + '</div>' +
+      wheelPointer() + '<div class="wheel-hub">' + hub + '</div></div>' +
+      (fullscreen ? '' : '<p class="wheel-result"><strong>' + escapeHtml(wheelStatusText(wheel)) + '</strong></p>') +
+      (variant === 'tv' ? button(presentation.busy ? 'GIRA…' : 'GIRA LA RUOTA', 'tv-spin', 'gold tv-spin-button', disabled, 'Gira la ruota') + '<p class="remote-hint">Seleziona GIRA e premi OK / Invio sul telecomando</p>' :
+        fullscreen ? '' : button('Gira', 'spin', '', disabled));
   }
 
   function renderTv(snapshot) {
@@ -657,19 +937,30 @@
       return;
     }
     const finalMode = Boolean(snapshot.finalMode || isFinal(snapshot));
+    const lastWheelResult = snapshot.wheel.lastResult;
+    const wheelHeroActive = wheelHero && lastWheelResult && wheelHero.spinId === lastWheelResult.spinId && lastWheelResult.status === 'pending';
+    const wheelOverlay = wheelBusy() && snapshot.wheel.enabled
+      ? '<div class="wheel-spin-overlay" role="status" aria-label="La ruota sta girando">' + wheelMarkup(snapshot.wheel, 'tv-fullscreen', false) + '</div>'
+      : wheelHeroActive
+        ? '<div class="wheel-result-overlay" role="status" aria-live="assertive" aria-label="Valore della ruota: ' + formatPoints(lastWheelResult.value) + ' punti">' +
+          wheelMarkup(snapshot.wheel, 'tv-fullscreen', false) + wheelResultHero(lastWheelResult) + '</div>'
+        : '';
     const wheel = finalMode
-      ? '<aside class="tv-wheel-panel"><div class="tv-score">TEMPO <strong class="time">' + formatTime(remaining()) + '</strong></div><p class="muted">Ruota delle Meraviglie · nessun montepremi</p></aside>'
+      ? '<aside class="tv-wheel-panel"><div class="tv-score">TEMPO <strong class="time">' + formatTime(remaining()) + '</strong></div></aside>'
       : snapshot.wheel.enabled
-        ? '<aside class="tv-wheel-panel"><div class="tv-score">MONTEPREMI ORNELLA <strong>' + formatPoints(snapshot.score) + '</strong></div>' + wheelMarkup(snapshot.wheel, 'tv', snapshot.wheel.canSpin) + '</aside>'
-        : '<aside class="tv-wheel-panel"><div class="tv-score">MONTEPREMI ORNELLA <strong>' + formatPoints(snapshot.score) + '</strong></div><p class="muted">' + escapeHtml(instruction(snapshot)) + '</p></aside>';
-    app.innerHTML = '<main class="tv-console stage--round-' + snapshot.index + '"><header class="tv-heading"><span>RUOTA / SPECIALE ORNELLA</span><span class="tv-round">' + escapeHtml(snapshot.round.title) + '</span></header>' +
+        ? '<aside class="tv-wheel-panel"><div class="tv-score">MONTEPREMI ORNELLA <strong>' + formatPoints(snapshot.score) + '</strong></div>' +
+          (wheelBusy() ? '<p class="muted">La ruota sta girando…</p>' : wheelMarkup(snapshot.wheel, 'tv', snapshot.wheel.canSpin)) + '</aside>'
+        : '<aside class="tv-wheel-panel"><div class="tv-score">MONTEPREMI ORNELLA <strong>' + formatPoints(snapshot.score) + '</strong></div></aside>';
+    app.innerHTML = '<main class="tv-console' + (wheelOverlay ? ' tv-console--wheel-spinning' : '') + ' stage--round-' + snapshot.index + '"><header class="tv-heading"><span>RUOTA / SPECIALE ORNELLA</span></header>' +
       '<div class="tv-layout"><section class="tv-board-panel"><h1>' + escapeHtml(snapshot.round.title) + '</h1><h2>' + escapeHtml(snapshot.round.hint) + '</h2>' +
-      projectedBoard(snapshot.board, solvedIn(snapshot)) + '<p class="tv-instruction">' + escapeHtml(instruction(snapshot)) +
-      (snapshot.feedback ? ' · <span class="tv-feedback">' + escapeHtml(snapshot.feedback) + '</span>' : '') +
-      (finalMode ? ' · <span class="time">' + formatTime(remaining()) + '</span>' : '') + '</p></section>' + wheel + '</div>' +
+      projectedBoard(snapshot.board, solvedIn(snapshot)) + (lastWheelResult
+        ? wheelResultCard(lastWheelResult, 'tv')
+        : '<p class="tv-instruction">' + escapeHtml(instruction(snapshot)) +
+          (snapshot.feedback ? ' · <span class="tv-feedback">' + escapeHtml(snapshot.feedback) + '</span>' : '') +
+          '</p>') + '</section>' + wheel + '</div>' +
       mediaPanel(snapshot, true) +
       '<footer class="tv-bottomline"><span class="connection-state ' + (connected ? 'online' : 'offline') + '">' + (connected ? 'COLLEGATA ALLA REGIA' : 'RICONNESSIONE…') + '</span>' +
-      (finalMode ? '<span class="time">' + formatTime(remaining()) + '</span>' : '<span>MONTEPREMI ' + formatPoints(snapshot.score) + '</span>') + '</footer></main>';
+      '</footer>' + wheelOverlay + '</main>';
     const spinButton = document.querySelector('[data-action="tv-spin"]');
     if (spinButton && snapshot.wheel.canSpin) requestAnimationFrame(() => {
       try { spinButton.focus({preventScroll: true}); }
@@ -684,36 +975,36 @@
     if (!wheel.enabled) {
       if (isFinal(snapshot)) return '<div class="panel wheelbox"><h3>RUOTA DELLE MERAVIGLIE</h3><p class="muted">Nessuna ruota numerica e nessun montepremi in questa fase.</p></div>';
       const label = [5, 6, 7].includes(snapshot.index) ? 'Triplete: niente ruota numerica' : 'Ruota numerica non usata';
-      return '<div class="panel wheelbox"><h3>RUOTA / PUNTEGGIO</h3><p class="muted">' + label + '</p><p>Montepremi Ornella: ' + formatPoints(snapshot.score) + ' punti</p>' + button('Correggi', 'score') + '</div>';
+      return '<div class="panel wheelbox regia-wheel-panel"><h3>RUOTA / PUNTEGGIO</h3><p class="muted">' + label + '</p>' + button('Correggi', 'score') + '</div>';
     }
     const legend = wheel.segments.reduce((counts, item) => {
       counts[item.value] = (counts[item.value] || 0) + 1;
       return counts;
     }, {});
     const summary = Object.entries(legend).map(([value, count]) => formatPoints(value) + ' ×' + count).join(' · ');
-    return '<div class="panel wheelbox"><h3>RUOTA / PUNTEGGIO</h3>' + wheelMarkup(wheel, 'regia', wheel.canSpin) +
-      '<p>Ornella: ' + formatPoints(snapshot.score) + ' punti</p>' + button('Correggi punteggio', 'score') +
+    return '<div class="panel wheelbox regia-wheel-panel"><h3>RUOTA / PUNTEGGIO</h3>' + wheelMarkup(wheel, 'regia', wheel.canSpin) +
+      button('Correggi punteggio', 'score') +
       '<p class="muted">Vocale ' + formatPoints(snapshot.scoring.vowelCost) + ' · Bonus soluzione +' + formatPoints(snapshot.scoring.solveBonus) + '</p>' +
       '<p class="wheel-legend">' + escapeHtml(summary) + '</p><p class="muted">La TV può girare la ruota col telecomando.</p></div>';
   }
 
   function controlPanel(snapshot) {
     if (snapshot.scene === 'credits') {
-      return '<div class="panel"><h3>RUOTA DELLE MERAVIGLIE</h3><p class="muted">Premi Avanti per aprire Meraviglia 1. Il montepremi viene azzerato, ma il timer resta fermo finché non premi Start.</p></div>';
+      return '<div class="panel regia-primary-panel"><h3>RUOTA DELLE MERAVIGLIE</h3><p class="muted">Premi Avanti per aprire Meraviglia 1. Il montepremi viene azzerato, ma il timer resta fermo finché non premi Start.</p></div>';
     }
     if (isFinal(snapshot)) {
       const running = Boolean(snapshot.deadline);
       const startLabel = !snapshot.wonderStageStarted
         ? 'Start Meraviglia ' + (snapshot.index - 9)
         : running ? 'Timer in corso' : 'Riprendi timer';
-      return '<div class="panel finale-timer-panel"><h3>TIMER FINALE</h3><div class="clock time">' + formatTime(remaining()) + '</div>' +
+      return '<div class="panel finale-timer-panel regia-primary-panel"><h3>TIMER FINALE</h3><div class="clock time">' + formatTime(remaining()) + '</div>' +
         '<p class="muted">' + (snapshot.wonderFailed ? 'Finale terminata: hai perso.' : running ? 'Timer in corso · non si azzera tra le Meraviglie.' : snapshot.wonderStageStarted ? 'Timer in pausa · il tempo restante è conservato.' : snapshot.index === 10 && !snapshot.wonderLettersReady ? 'Inserisci 5 consonanti e 1 vocale, poi premi Start.' : 'Premi Start per avviare questa Meraviglia.') + '</p>' +
         '<div class="actions">' + button(startLabel, 'start-wonder', 'gold', !connected || running || snapshot.wonderFailed || snapshot.solved ||
         (snapshot.index === 10 && !snapshot.wonderLettersReady)) +
         button('Stop timer', 'stop-timer', '', !connected || !running || snapshot.wonderFailed) + '</div></div>';
     }
     if (isTripleteRound(snapshot)) {
-      return '<div class="panel"><h3>TRIPLETE</h3><p class="muted">Nessuna ruota numerica e nessun timer di manche. Le rivelazioni iniziano solo dopo Start.</p>' +
+      return '<div class="panel regia-primary-panel"><h3>TRIPLETE</h3><p class="muted">Nessuna ruota numerica e nessun timer di manche. Le rivelazioni iniziano solo dopo Start.</p>' +
         button(snapshot.tripleteStarted ? 'Triplete avviato' : 'Start Triplete', 'start-triplete', 'gold', !connected || snapshot.tripleteStarted || snapshot.tripleteExpired || snapshot.scene !== 'board') + '</div>';
     }
     return '';
@@ -725,6 +1016,7 @@
     const rounds = (snapshot.rounds || []).slice().sort((a, b) => a.index - b.index);
     const regularRounds = rounds.filter(round => round.index < 10);
     const finalMode = isFinal(snapshot);
+    const detailsOpen = window.innerWidth > 650 ? ' open' : '';
     const inputDisabled = !connected || snapshot.scene !== 'board' || snapshot.solved || snapshot.eliminated ||
       snapshot.tripleteExpired || snapshot.wonderFailed || penaltyRemaining(snapshot) > 0 ||
       (isTripleteRound(snapshot) && !snapshot.tripleteStarted) ||
@@ -750,18 +1042,28 @@
       button('Meraviglia 2', 'select:11', snapshot.index === 11 && snapshot.scene === 'board' ? 'active' : '') +
       button('Meraviglia 3', 'select:12', snapshot.index === 12 && snapshot.scene === 'board' ? 'active' : '');
     const roundButtons = regularButtons + finalButtons;
-    const pairPanel = '<div class="panel"><h3>TELEVISORE</h3><p class="muted">Apri nel browser della TV: <code>' + escapeHtml(location.origin + '/#tv') + '</code></p>' +
+    const pairPanel = '<details class="regia-connection-details"' + detailsOpen + '><summary>CONNESSIONE E DIAGNOSTICA TV</summary><div class="panel"><h3>TELEVISORE</h3><p class="muted">Apri nel browser della TV: <code>' + escapeHtml(location.origin + '/#tv') + '</code></p>' +
       '<p class="muted">Nessun codice: apri lo stesso indirizzo sulla TV e scegli Schermo TV. Il ruolo viene assegnato automaticamente.</p>' +
-      '<p class="muted">Stato: <span class="connection-state ' + (connected ? 'online' : 'offline') + '">' + (connected ? 'connessa' : 'riconnessione') + '</span></p></div>';
-    app.innerHTML = '<header>RUOTA / SPECIALE ORNELLA <span class="top-controls">' + button('PANIC', 'panic', 'danger') + '</span></header>' +
+      '<p class="muted">Stato: <span class="connection-state ' + (connected ? 'online' : 'offline') + '">' + (connected ? 'connessa' : 'riconnessione') + '</span></p></div></details>';
+    const audioOutput = audioOutputRole(snapshot);
+    const outputStatus = audioOutput === 'tv' ? snapshot.tvAudioStatus : snapshot.audioStatus;
+    const outputReady = Boolean(outputStatus && outputStatus.ready);
+    const outputName = audioOutput === 'tv' ? 'TV' : 'Regia';
+    const audioRoutePanel = '<div class="panel audio-output-panel"><h3>USCITA AUDIO</h3><p>Effetti e brano: <strong>' + outputName + '</strong></p>' +
+      button('Sposta su ' + (audioOutput === 'tv' ? 'Regia' : 'TV'), 'audio-output', 'gold', !connected) +
+      button('Prova audio ' + outputName, 'audio-test', '', !connected) +
+      '<p class="muted audio-output-status" role="status">' + (outputReady ? outputName + ' pronta: l’audio può essere riprodotto.' : outputName + ' in attesa di autorizzazione. Tocca una volta il dispositivo di uscita; il click della Regia non può sbloccare un altro browser.') + '</p>' +
+      '<p class="muted">Una sola uscita alla volta. Il pulsante di prova invia un tono al dispositivo selezionato.</p></div>';
+    const mobileSpin = snapshot.wheel.canSpin ? '<div class="mobile-primary-spin">' + button('Gira la ruota', 'spin', 'gold', !connected || wheelBusy()) + '</div>' : '';
+    app.innerHTML = '<header>RUOTA / SPECIALE ORNELLA <span class="top-controls">' + button('PANIC', 'panic', 'danger') + button('Azzera partita', 'reset-match', 'danger') + '</span></header>' +
       '<div class="statusbar"><span class="chip">Wi-Fi locale</span><span>Manche: ' + escapeHtml(snapshot.round.title) + '</span><span>' + (finalMode ? 'Timer finale: <span class="time">' + formatTime(remaining()) + '</span>' : 'Montepremi Ornella: ' + formatPoints(snapshot.score) + ' punti') + '</span></div>' +
       '<main class="layout"><nav class="panel"><div class="rounds-heading"><h3>SCALETTA</h3><button type="button" data-action="toggle-rounds" aria-expanded="' + mobileRoundsOpen + '" aria-controls="round-list">' + (mobileRoundsOpen ? 'Chiudi' : 'Cambia manche') + '</button></div><div id="round-list" class="round-list' + (mobileRoundsOpen ? ' expanded' : '') + '">' + roundButtons + '</div></nav>' +
-      '<section><div class="panel">' + stage(snapshot, 'regia') + '</div><div class="panel"><h3>TASTIERA / LETTERE</h3><p class="keyhelp">' + escapeHtml(help) + '</p><div class="keys">' +
-      [...ALPHABET].map(letter => button(letter, 'letter:' + letter, snapshot.letters.includes(letter) ? 'used' : '', inputDisabled || triplete || snapshot.index === 11)).join('') +
+      '<section><div class="panel regia-stage-panel">' + stage(snapshot, 'regia') + '</div><div class="panel regia-keys-panel"><h3>TASTIERA / LETTERE</h3>' + mobileSpin + '<p class="keyhelp">' + escapeHtml(help) + '</p><div class="keys">' +
+      [...ALPHABET].map(letter => button(letter, 'letter:' + letter, snapshot.letters.includes(letter) ? 'used' : 'key-' + ('AEIOU'.includes(letter) ? 'vowel' : 'consonant'), inputDisabled || triplete || snapshot.index === 11)).join('') +
       '</div><p class="muted">SOLUZIONE RISERVATA · SOLO REGIA</p><p class="solution-text">' + escapeHtml(snapshot.round.phrase) + '</p><p class="status" role="status">' + escapeHtml(localMessage || formatRemoteStatus(snapshot)) + '</p>' +
       '<div class="toolbar">' + button('Annulla', 'undo', '', !connected) + button('Reset', 'reset', '', !connected) + button('Prova soluzione', 'attempt-solve', '', inputDisabled) +
       button('Rivela', 'reveal', 'gold', !connected || snapshot.solved) + button('Avanti', 'next', 'gold', !connected) + '</div></div></section>' +
-      '<aside class="right">' + controlPanel(snapshot) + regiaWheel(snapshot) + pairPanel + mediaPanel(snapshot) +
+      '<aside class="right">' + controlPanel(snapshot) + audioRoutePanel + '<details class="regia-wheel-details"' + detailsOpen + '><summary>RUOTA E PUNTEGGIO</summary>' + regiaWheel(snapshot) + '</details>' + pairPanel + mediaPanel(snapshot) +
       '</aside></main>';
   }
 
@@ -781,6 +1083,39 @@
     if (!state) { loadingPage(route); return; }
     if (role === 'tv') renderTv(state);
     else renderRegia(state);
+    positionBoardLights();
+  }
+
+  let boardLightsResizeTimer = null;
+  function positionBoardLights() {
+    document.querySelectorAll('.board').forEach(board => {
+      const lights = board.querySelectorAll('.board-light');
+      if (!lights.length) return;
+      const inset = 5;
+      const width = Math.max(10, board.clientWidth - inset * 2);
+      const height = Math.max(10, board.clientHeight - inset * 2);
+      const count = lights.length;
+      const perimeter = 2 * (width + height);
+      const spacing = perimeter / count;
+      const topInterior = Math.max(1, Math.round(width / spacing - 1));
+      const sideInterior = Math.max(1, Math.floor((count - 4) / 2) - topInterior);
+      const points = [[0, 0]];
+      for (let i = 1; i <= topInterior; i++) points.push([width * i / (topInterior + 1), 0]);
+      points.push([width, 0]);
+      for (let i = 1; i <= sideInterior; i++) points.push([width, height * i / (sideInterior + 1)]);
+      points.push([width, height]);
+      for (let i = 1; i <= topInterior; i++) points.push([width - width * i / (topInterior + 1), height]);
+      points.push([0, height]);
+      for (let i = 1; i <= sideInterior; i++) points.push([0, height - height * i / (sideInterior + 1)]);
+      lights.forEach((light, index) => {
+        const point = points[index];
+        if (!point) { light.style.display = 'none'; return; }
+        light.style.display = '';
+        light.style.left = (point[0] + inset) + 'px';
+        light.style.top = (point[1] + inset) + 'px';
+        light.style.setProperty('--light-index', String(index));
+      });
+    });
   }
 
   function updateClocks() {
@@ -821,7 +1156,7 @@
       if (currentRoute() !== nextMode) return;
       sessionChecked = true;
       pairingMessage = error.status === 409
-        ? error.message + '. Questo ruolo può essere usato da un solo browser; controlla l’altro dispositivo. Se è rimasto bloccato dopo una chiusura, riavvia il server host. Nessun takeover automatico.'
+        ? error.message + '. Se una sessione è rimasta bloccata dopo la chiusura del browser, torna alla Home e usa “Resetta connessioni”; tutti i dispositivi dovranno riaprire il ruolo.'
         : 'Server non raggiungibile: ' + error.message + '. Verifica la stessa Wi-Fi e l’indirizzo LAN stampato dal server.';
       render();
     });
@@ -840,7 +1175,9 @@
       const previousWheel = state && state.wheel;
       const previousSnapshot = state;
       state = snapshot;
+      syncAudioTest(snapshot);
       syncWheelMotion(previousWheel, snapshot.wheel);
+      syncWheelHero(snapshot);
       syncSharedAudio(snapshot);
       syncSfx(previousSnapshot, snapshot);
       runSceneWipe(previousSnapshot, snapshot);
@@ -861,7 +1198,7 @@
   async function sendCommand(command, payload = {}) {
     if (!connected) { localMessage = 'Connessione al server non disponibile.'; render(); return; }
     if (command === 'spin' && (wheelBusy() || !state || !state.wheel.canSpin)) return;
-    if (command === 'spin') spinPending = true;
+    if (command === 'spin' && role === 'tv') spinPending = true;
     localMessage = '';
     updateConnectionBadge();
     try { await client.command(command, payload); }
@@ -879,10 +1216,25 @@
     if (action === 'home') { location.hash = ''; return; }
     if (action === 'open-regia') { location.hash = 'regia'; return; }
     if (action === 'open-tv') { location.hash = 'tv'; return; }
+    if (action === 'reset-connections') { resetConnections(); return; }
+    if (action === 'audio-test') {
+      if (role === 'regia') sendCommand('audio-test');
+      return;
+    }
+    if (action === 'audio-output') {
+      const output = audioOutputRole(state) === 'tv' ? 'regia' : 'tv';
+      if (output === role && state && state.index === 4 && state.media === 'playing') playSharedAudio(true);
+      sendCommand('set-audio-output', {output: output});
+      return;
+    }
     if (action === 'retry') { loadSession(mode || currentRoute()); return; }
     if (action === 'toggle-rounds') { mobileRoundsOpen = !mobileRoundsOpen; render(); return; }
     if (action === 'tv-spin' || action === 'spin') { sendCommand('spin'); return; }
     if (action === 'panic') { sendCommand('panic'); return; }
+    if (action === 'reset-match') {
+      if (confirm('AZZERARE L’INTERA PARTITA? Manche, lettere, punteggio, timer e ruota ripartiranno da zero. Questa azione non si può annullare.')) sendCommand('reset-match');
+      return;
+    }
     if (action === 'undo') { sendCommand('undo'); return; }
     if (action === 'reset') { if (confirm('Resettare il tabellone corrente?')) sendCommand('reset-round'); return; }
     if (action === 'reveal') { if (confirm('Rivelare la soluzione sul televisore?')) sendCommand('reveal'); return; }
@@ -926,12 +1278,12 @@
   }
 
   document.addEventListener('click', function (event) {
-    if (sfx) sfx.unlock();
+    unlockLocalAudio();
     const target = event.target.closest('[data-action]');
     if (target) actionFromElement(target);
   });
   document.addEventListener('keydown', function (event) {
-    if (sfx) sfx.unlock();
+    unlockLocalAudio();
     if (role !== 'tv' || currentRoute() !== 'tv' || !connected || event.repeat) return;
     const spinButton = document.querySelector('[data-action="tv-spin"]');
     Remote.routeRemoteSpin(event, spinButton, document.activeElement, () => actionFromElement(spinButton));
@@ -942,9 +1294,12 @@
     if (currentRoute() === 'home') renderHome();
     else loadSession(currentRoute());
   });
+  window.addEventListener('resize', function () {
+    if (boardLightsResizeTimer) clearTimeout(boardLightsResizeTimer);
+    boardLightsResizeTimer = setTimeout(positionBoardLights, 120);
+  });
 
   renderHome();
   if (currentRoute() !== 'home') loadSession(currentRoute());
   setInterval(updateClocks, 200);
-  setInterval(tickWheelMotion, 50);
 })();

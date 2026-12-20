@@ -33,6 +33,7 @@ function createInitialState(now = Date.now()) {
     autoNextAt: 0,
     tripleteExpired: false,
     tripleteStarted: false,
+    tripleteCells: [],
     superfastSeed: 0,
     superfastPermanentCells: [],
     superfastAllOpen: false,
@@ -48,6 +49,11 @@ function createInitialState(now = Date.now()) {
     bonus: false,
     angle: 0,
     sector: '',
+    spinId: 0,
+    spinMotion: null,
+    lastWheelResult: null,
+    audioOutput: 'tv',
+    audioTestId: 0,
     message: '',
     media: 'stopped',
     updatedAt: now
@@ -73,11 +79,28 @@ function normalizeState(saved, now) {
   merged.letters = Array.from(new Set(merged.letters.map(Rules.normalize)));
   merged.penaltyUntil = 0;
   merged.media = 'stopped';
+  merged.spinMotion = null;
+  if (!Number.isInteger(merged.spinId) || merged.spinId < 0) throw new Error('Saved wheel spin id is invalid');
+  if (merged.audioOutput !== 'tv' && merged.audioOutput !== 'regia') throw new Error('Saved audio output is invalid');
+  if (!Number.isInteger(merged.audioTestId) || merged.audioTestId < 0) throw new Error('Saved audio test id is invalid');
+  if (merged.lastWheelResult !== null) {
+    const result = merged.lastWheelResult;
+    if (!result || typeof result !== 'object' || !Number.isInteger(result.spinId) || result.spinId < 1 ||
+        !Number.isFinite(result.value) || result.value <= 0 || !['pending', 'hit', 'miss', 'bankrupt'].includes(result.status) ||
+        typeof result.letter !== 'string' || (result.letter && !ALPHABET.test(result.letter)) ||
+        !Number.isInteger(result.occurrences) || result.occurrences < 0 ||
+        !Number.isFinite(result.earned) || result.earned < 0 || !Number.isFinite(result.penalty) || result.penalty < 0) {
+      throw new Error('Saved wheel result is invalid');
+    }
+  }
   if (!VALID_SCENES.has(merged.scene)) throw new Error('Saved match scene is invalid');
   if (!Number.isFinite(merged.angle) || !Number.isFinite(merged.pendingValue) || merged.pendingValue < 0) throw new Error('Saved wheel state is invalid');
   if (!Number.isFinite(merged.remaining) || merged.remaining < 0) throw new Error('Saved timer state is invalid');
   if (!Array.isArray(merged.superfastPermanentCells) || merged.superfastPermanentCells.some(index => !Number.isInteger(index) || index < 0)) {
     throw new Error('Saved Superfast cell state is invalid');
+  }
+  if (!Array.isArray(merged.tripleteCells) || merged.tripleteCells.some(index => !Number.isInteger(index) || index < 0)) {
+    throw new Error('Saved Triplete cell state is invalid');
   }
   if (!WONDER_INDEXES.has(merged.index)) {
     merged.remaining = 0;
@@ -127,9 +150,13 @@ function createMatch(options = {}) {
   const storage = Object.hasOwn(options, 'storage')
     ? options.storage
     : options.storageFile === false ? null : createPersistence(options.storageFile || defaultStatePath());
-  const randomWheelIndex = typeof options.pickWheelIndex === 'function'
-    ? options.pickWheelIndex
-    : size => crypto.randomInt(size);
+  const randomSpin = typeof options.randomSpin === 'function'
+    ? options.randomSpin
+    : size => ({
+      index: crypto.randomInt(size),
+      turns: 3 + crypto.randomInt(3),
+      durationMs: crypto.randomInt(2800, 4400)
+    });
   const history = [];
   const restored = options.initialState || (storage && storage.load());
   let state = restored ? normalizeState(restored, now()) : createInitialState(now());
@@ -175,6 +202,7 @@ function createMatch(options = {}) {
     if (!sameRound) state.roundStartScore = state.score;
     else state.score = state.roundStartScore;
     state.roundGains = 0;
+    state.lastWheelResult = null;
     if (WONDER_INDEXES.has(index)) {
       state.score = 0;
       state.roundStartScore = 0;
@@ -189,6 +217,7 @@ function createMatch(options = {}) {
     state.solveBonusAwarded = false;
     state.tripleteExpired = false;
     state.tripleteStarted = false;
+    state.tripleteCells = [];
     state.sector = '';
     state.message = '';
     state.autoStartedAt = 0;
@@ -270,6 +299,7 @@ function createMatch(options = {}) {
       state.score = result.score;
       state.pendingValue = 0;
       state.sector = '';
+      if (state.lastWheelResult && state.lastWheelResult.status === 'pending') state.lastWheelResult = null;
       state.message = 'Vowel purchased';
     } else if (Rules.wheelAvailable(state.index, config)) {
       if (!state.pendingValue) throw stateError('Spin the wheel before choosing a consonant', 409);
@@ -281,6 +311,15 @@ function createMatch(options = {}) {
       state.letters.push(normalized);
       state.score = result.score;
       if (result.outcome === 'hit') state.roundGains = Math.min(MAX_SCORE, state.roundGains + result.gained);
+      state.lastWheelResult = {
+        spinId: state.lastWheelResult ? state.lastWheelResult.spinId : state.spinId,
+        value: state.pendingValue,
+        status: result.bankrupt ? 'bankrupt' : result.outcome,
+        letter: normalized,
+        occurrences: result.occurrences,
+        earned: result.gained,
+        penalty: result.penaltyPoints
+      };
       state.pendingValue = 0;
       state.sector = '';
       state.eliminated = result.eliminated;
@@ -307,16 +346,37 @@ function createMatch(options = {}) {
     if (state.pendingValue) throw stateError('A wheel value is already waiting for a consonant', 409);
     const segments = Rules.buildWheelSegments(config);
     if (!segments.length) throw stateError('The configured wheel has no segments', 500);
-    const index = randomWheelIndex(segments.length);
-    if (!Number.isInteger(index) || index < 0 || index >= segments.length) throw stateError('Wheel random source returned an invalid segment', 500);
+    const random = randomSpin(segments.length);
+    if (!Number.isInteger(random.index) || random.index < 0 || random.index >= segments.length ||
+        !Number.isInteger(random.turns) || random.turns < 1 ||
+        !Number.isFinite(random.durationMs) || random.durationMs < 800) {
+      throw stateError('Wheel random source returned an invalid spin', 500);
+    }
     const step = 360 / segments.length;
-    const currentMod = ((state.angle % 360) + 360) % 360;
-    const targetMod = (360 - (index * step + step / 2)) % 360;
-    const delta = (targetMod - currentMod + 360) % 360;
-    const segment = segments[index];
-    state.angle += 1440 + delta;
+    const startAngle = state.angle;
+    const currentMod = ((startAngle % 360) + 360) % 360;
+    const targetMod = (360 - (random.index * step + step / 2)) % 360;
+    const targetAngle = startAngle + random.turns * 360 + ((targetMod - currentMod + 360) % 360);
+    const segment = segments[random.index];
+    state.angle = targetAngle;
+    state.spinId = (Number.isInteger(state.spinId) ? state.spinId : 0) + 1;
+    state.spinMotion = {
+      id: state.spinId,
+      durationMs: random.durationMs,
+      fromAngle: startAngle,
+      targetAngle: targetAngle
+    };
     state.pendingValue = segment.value;
     state.sector = String(segment.value);
+    state.lastWheelResult = {
+      spinId: state.spinId,
+      value: segment.value,
+      status: 'pending',
+      letter: '',
+      occurrences: 0,
+      earned: 0,
+      penalty: 0
+    };
     state.message = 'Wheel spin complete';
   }
 
@@ -330,6 +390,7 @@ function createMatch(options = {}) {
       state.media = 'stopped';
       state.pendingValue = 0;
       state.sector = '';
+      if (state.lastWheelResult && state.lastWheelResult.status === 'pending') state.lastWheelResult = null;
       if (state.index === 12) {
         state.scene = 'video';
         state.finalSolvedCorrect = true;
@@ -347,6 +408,9 @@ function createMatch(options = {}) {
       state.eliminated = true;
       state.pendingValue = 0;
       state.sector = '';
+      if (state.lastWheelResult && state.lastWheelResult.status === 'pending') {
+        state.lastWheelResult = Object.assign({}, state.lastWheelResult, {status: 'bankrupt'});
+      }
       state.message = 'Express: Bancarotta, montepremi perso';
       return;
     }
@@ -439,12 +503,12 @@ function createMatch(options = {}) {
           state.autoNextAt = currentTime + config.triplete.superfastSettleIntervalMs;
         }
       } else {
-        const letter = Rules.nextAutoLetter(currentPhrase(), state.letters);
-        if (!letter) state.tripleteExpired = true;
+        const nextCell = Rules.nextAutoCell(currentPhrase(), state.tripleteCells, state.superfastSeed);
+        if (nextCell === null) state.tripleteExpired = true;
         else {
-          state.letters.push(letter);
+          state.tripleteCells.push(nextCell);
           state.autoNextAt = currentTime + config.triplete.autoRevealIntervalMs;
-          if (allLettersRevealed()) state.tripleteExpired = true;
+          if (state.tripleteCells.length >= Rules.letterCellIndexes(currentPhrase()).length) state.tripleteExpired = true;
         }
       }
       changed = true;
@@ -468,6 +532,20 @@ function createMatch(options = {}) {
     if (role !== 'regia' && role !== 'tv') throw stateError('Unknown client role', 403);
     if (role === 'tv' && !tvAllowed.has(command)) throw stateError('Command not allowed for TV role', 403);
     if (role === 'regia' && !REGIA_ACTIONS.has(command)) throw stateError('Unknown regia command', 400);
+
+    if (command === 'reset-match') {
+      const previousState = state;
+      const previousHistory = history.slice();
+      state = createInitialState(now());
+      history.length = 0;
+      try { persist(); }
+      catch (error) {
+        state = previousState;
+        history.push(...previousHistory);
+        throw error;
+      }
+      return {accepted: true, command: command, state: cloneState()};
+    }
 
     tick();
     if (command === 'undo') {
@@ -505,6 +583,16 @@ function createMatch(options = {}) {
           state.message = 'Score corrected by regia';
           break;
         }
+        case 'set-audio-output': {
+          if (payload.output !== 'tv' && payload.output !== 'regia') throw stateError('Audio output must be TV or regia');
+          state.audioOutput = payload.output;
+          state.message = 'Audio output set to ' + payload.output;
+          break;
+        }
+        case 'audio-test':
+          state.audioTestId = (Number.isInteger(state.audioTestId) ? state.audioTestId : 0) + 1;
+          state.message = 'Audio test requested';
+          break;
         case 'start-triplete': startTriplete(); break;
         case 'start-wonder': startWonder(); break;
         case 'stop-timer': stopWonderTimer(); break;
@@ -513,6 +601,7 @@ function createMatch(options = {}) {
           state.deadline = 0;
           state.pendingValue = 0;
           state.sector = '';
+          state.lastWheelResult = null;
           state.scene = 'neutral';
           state.media = 'stopped';
           state.message = 'PANIC';
@@ -522,6 +611,7 @@ function createMatch(options = {}) {
           state.media = 'stopped';
           state.pendingValue = 0;
           state.sector = '';
+          state.lastWheelResult = null;
           state.message = 'Solution revealed by regia';
           break;
         case 'reset-round':
@@ -617,7 +707,7 @@ function createMatch(options = {}) {
 
 const REGIA_ACTIONS = new Set([
   'spin', 'letter', 'solve', 'select-round', 'score', 'start-triplete', 'start-wonder', 'stop-timer', 'undo',
-  'panic', 'reveal', 'reset-round', 'next', 'scene', 'audio-play', 'audio-stop'
+  'panic', 'reveal', 'reset-round', 'reset-match', 'next', 'scene', 'audio-play', 'audio-stop', 'set-audio-output', 'audio-test'
 ]);
 
 module.exports = Object.freeze({createInitialState: createInitialState, createMatch: createMatch});

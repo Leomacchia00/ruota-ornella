@@ -81,7 +81,24 @@
     }).join('');
     return '<div class="board board--puzzle" style="--board-columns:' + data.columns +
       ';--board-rows:' + data.rows + '" aria-label="Tabellone con ' + data.rows + ' righe">' +
-      words + '</div>';
+      lights() + words + '</div>';
   }
-  root.RuotaBoard = Object.freeze({ normalize: normalize, layout: layout, isVisible: isVisible, render: render });
+  function lights(count) {
+    const total = count || 32;
+    const perSide = total / 4;
+    let html = '';
+    for (let i = 0; i < total; i++) {
+      const side = Math.floor(i / perSide);
+      const offset = ((i % perSide) + 0.5) / perSide * 100;
+      let left = offset;
+      let top = 0;
+      if (side === 1) { left = 100; top = offset; }
+      if (side === 2) { left = 100 - offset; top = 100; }
+      if (side === 3) { left = 0; top = 100 - offset; }
+      html += '<span class="board-light" aria-hidden="true" style="left:' + left.toFixed(2) + '%;top:' + top.toFixed(2) + '%;--light-index:' + i + '"></span>';
+    }
+    return html;
+  }
+
+  root.RuotaBoard = Object.freeze({ normalize: normalize, layout: layout, isVisible: isVisible, render: render, lights: lights });
 })(typeof window !== "undefined" ? window : globalThis);

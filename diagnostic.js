@@ -26,6 +26,8 @@
     feature('String.padStart', !!(String.prototype && String.prototype.padStart));
     feature('Element.closest', !!(window.Element && Element.prototype && Element.prototype.closest));
     feature('requestAnimationFrame', typeof window.requestAnimationFrame === 'function');
+    feature('HTMLAudio (effetti sonori)', typeof window.Audio === 'function' || Boolean(window.HTMLAudioElement));
+    feature('Web Audio (opzionale, non richiesto)', typeof window.AudioContext === 'function' || typeof window.webkitAudioContext === 'function');
     feature('CSS custom properties', !!(window.CSS && CSS.supports && CSS.supports('color', 'var(--test)')));
     feature('CSS grid', !!(window.CSS && CSS.supports && CSS.supports('display', 'grid')));
     feature('conic-gradient', !!(window.CSS && CSS.supports && CSS.supports('background', 'conic-gradient(red, blue)')));

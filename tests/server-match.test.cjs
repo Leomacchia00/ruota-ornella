@@ -9,11 +9,11 @@ const {ROUNDS} = require('../server/game-data.js');
 const {createMatch, createInitialState} = require('../server/match.js');
 const {createPersistence} = require('../server/persistence.js');
 
-function fixture({index = 0, score = 0, bonus = index >= 10, wonderTimerInitialized = false, wonderStageStarted = false, remaining = 0, deadline = 0, now = 100000, pickWheelIndex, config, storage} = {}) {
+function fixture({index = 0, score = 0, bonus = index >= 10, wonderTimerInitialized = false, wonderStageStarted = false, remaining = 0, deadline = 0, now = 100000, config, storage, randomSpin} = {}) {
   let clock = now;
   const match = createMatch({
     now: () => clock,
-    pickWheelIndex: pickWheelIndex || (() => 0),
+    randomSpin: randomSpin || (() => ({index: 0, turns: 4, durationMs: 3000})),
     config: config || Rules.getConfig(),
     storage: storage || null,
     initialState: Object.assign(createInitialState(now), {index, scene: 'board', score, roundStartScore: score, bonus, wonderTimerInitialized, wonderStageStarted, remaining, deadline})
@@ -44,19 +44,60 @@ test('only regia can select rounds, and a new round banks the carried total', as
   await assert.rejects(command(match, 'select-round', {index: 99}), {statusCode: 400});
 });
 
-test('only the server selects a wheel sector, TV can spin and duplicate spins are rejected', async () => {
-  const {match} = fixture({pickWheelIndex: () => 4});
+test('server picks a random sector with variable turns, TV can spin and duplicate spins are rejected', async () => {
+  const {match} = fixture();
+  const segments = Rules.buildWheelSegments();
   await command(match, 'spin', {}, 'tv');
-  const expected = Rules.buildWheelSegments()[4];
+  const expected = segments[0];
+  const step = 360 / segments.length;
+  const expectedTarget = 0 + 4 * 360 + ((360 - 7.5) % 360);
+  assert.equal(match.getState().angle, expectedTarget);
   assert.equal(match.getState().pendingValue, expected.value);
   assert.equal(match.getState().sector, String(expected.value));
-  assert.ok(match.getState().angle >= 1440);
+  assert.deepEqual(match.getState().lastWheelResult, {
+    spinId: match.getState().spinMotion.id,
+    value: expected.value,
+    status: 'pending',
+    letter: '',
+    occurrences: 0,
+    earned: 0,
+    penalty: 0
+  });
+  assert.equal(match.getState().spinMotion.durationMs, 3000);
+  assert.equal(match.getState().spinMotion.fromAngle, 0);
+  assert.equal(match.getState().spinMotion.targetAngle, expectedTarget);
   await assert.rejects(command(match, 'select-round', {index: 1}, 'tv'), {statusCode: 403});
   await assert.rejects(command(match, 'spin'), {statusCode: 409});
 });
 
+test('variable random spins change turns and duration but always land on the chosen sector', async () => {
+  const spins = [
+    {index: 3, turns: 3, durationMs: 2600},
+    {index: 7, turns: 5, durationMs: 4399}
+  ];
+  const states = [];
+  for (const spin of spins) {
+    const match = createMatch({
+      now: () => 100000,
+      randomSpin: () => spin,
+      storage: null,
+      initialState: Object.assign(createInitialState(100000), {scene: 'board'})
+    });
+    await command(match, 'spin');
+    states.push(match.getState());
+  }
+
+  assert.notEqual(states[0].angle, states[1].angle);
+  assert.notEqual(states[0].spinMotion.durationMs, states[1].spinMotion.durationMs);
+  assert.equal(states[0].spinMotion.durationMs, 2600);
+  assert.equal(states[1].spinMotion.durationMs, 4399);
+  const sectorCount = Rules.buildWheelSegments().length;
+  assert.equal(Rules.sectorAtAngle(states[0].angle, sectorCount), 3);
+  assert.equal(Rules.sectorAtAngle(states[1].angle, sectorCount), 7);
+});
+
 test('regia undo restores the preceding authoritative match state', async () => {
-  const {match} = fixture({pickWheelIndex: () => 0});
+  const {match} = fixture();
   await command(match, 'spin');
   assert.ok(match.getState().pendingValue > 0);
   await assert.rejects(command(match, 'undo', {}, 'tv'), {statusCode: 403});
@@ -67,12 +108,22 @@ test('regia undo restores the preceding authoritative match state', async () => 
 });
 
 test('a called consonant applies the pending sector value to all occurrences once', async () => {
-  const {match} = fixture({pickWheelIndex: () => 0});
+  const {match} = fixture();
   await command(match, 'spin');
+  const pendingValue = match.getState().pendingValue;
   const letter = 'C';
   const occurrences = Rules.countOccurrences(ROUNDS[0][2], letter);
   await command(match, 'letter', {letter});
-  assert.equal(match.getState().score, Rules.buildWheelSegments()[0].value * occurrences);
+  assert.equal(match.getState().score, pendingValue * occurrences);
+  assert.deepEqual(match.getState().lastWheelResult, {
+    spinId: match.getState().spinMotion.id,
+    value: pendingValue,
+    status: 'hit',
+    letter: letter,
+    occurrences: occurrences,
+    earned: pendingValue * occurrences,
+    penalty: 0
+  });
   assert.equal(match.getState().pendingValue, 0);
   await assert.rejects(command(match, 'letter', {letter}), {statusCode: 409});
 });
@@ -83,6 +134,10 @@ test('an absent consonant on a normal round deducts points and does not start a 
   await command(match, 'spin');
   await command(match, 'letter', {letter: 'X'});
   assert.equal(match.getState().score, 325);
+  assert.equal(match.getState().lastWheelResult.status, 'miss');
+  assert.equal(match.getState().lastWheelResult.letter, 'X');
+  assert.equal(match.getState().lastWheelResult.penalty, 75);
+  assert.equal(match.getState().lastWheelResult.earned, 0);
   assert.equal(match.getState().penaltyUntil, 0);
   await command(match, 'spin');
   assert.ok(match.getState().pendingValue > 0);
@@ -90,7 +145,7 @@ test('an absent consonant on a normal round deducts points and does not start a 
 
 test('CruciRuota and Last Round still use the numeric wheel', async () => {
   for (const index of [8, 9]) {
-    const {match} = fixture({index, pickWheelIndex: () => 0});
+    const {match} = fixture({index});
     await command(match, 'spin');
     assert.ok(match.getState().pendingValue > 0, 'round ' + index);
   }
@@ -101,16 +156,17 @@ test('CruciRuota and Last Round still use the numeric wheel', async () => {
 });
 
 test('Express bankruptcy resets the entire accumulated pot', async () => {
-  const {match, advance} = fixture({index: 3, score: 900, pickWheelIndex: () => 0});
+  const {match, advance} = fixture({index: 3, score: 1500});
   await command(match, 'letter', {letter: 'A'});
-  assert.equal(match.getState().score, 400);
+  assert.equal(match.getState().score, 500);
   await command(match, 'spin');
   const hitLetter = 'G';
   await command(match, 'letter', {letter: hitLetter});
-  assert.ok(match.getState().score > 650);
+  assert.ok(match.getState().score > 500);
   await command(match, 'spin');
   await command(match, 'letter', {letter: 'X'});
   assert.equal(match.getState().score, 0);
+  assert.equal(match.getState().lastWheelResult.status, 'bankrupt');
   assert.equal(match.getState().eliminated, true);
   assert.equal(match.getState().pendingValue, 0);
   assert.equal(match.getState().penaltyUntil, 0);
@@ -119,7 +175,7 @@ test('Express bankruptcy resets the entire accumulated pot', async () => {
 });
 
 test('vowels spend accumulated points and reject duplicate or unaffordable purchases', async () => {
-  const {match} = fixture({score: 700});
+  const {match} = fixture({score: 1200});
   await command(match, 'letter', {letter: 'A'});
   assert.equal(match.getState().score, 200);
   await assert.rejects(command(match, 'letter', {letter: 'A'}), {statusCode: 409});
@@ -168,13 +224,15 @@ test('wrong solution deducts configured points and Express bankrupts on wrong so
   assert.equal(normal.match.getState().penaltyUntil, 0);
 
   const express = fixture({index: 3, score: 950});
+  await command(express.match, 'spin');
   await command(express.match, 'solve', {solution: 'WRONG'});
   assert.equal(express.match.getState().score, 0);
+  assert.equal(express.match.getState().lastWheelResult.status, 'bankrupt');
   assert.equal(express.match.getState().eliminated, true);
 });
 
 test('wrong Express solution bankrupts the pot after earnings and vowel purchases', async () => {
-  const {match} = fixture({index: 3, score: 900, pickWheelIndex: () => 0});
+  const {match} = fixture({index: 3, score: 1500});
   await command(match, 'letter', {letter: 'A'});
   await command(match, 'spin');
   await command(match, 'letter', {letter: 'G'});
@@ -183,22 +241,28 @@ test('wrong Express solution bankrupts the pot after earnings and vowel purchase
   assert.equal(match.getState().eliminated, true);
 });
 
-test('Triplete waits for Start, then reveals one distinct letter each interval', async () => {
+test('Triplete waits for Start, then flips one random board cell every interval', async () => {
   const {match, advance} = fixture({index: 5});
-  const initialLetters = match.getState().letters;
   advance(4999);
   assert.equal(match.tick(), false);
-  assert.deepEqual(match.getState().letters, initialLetters);
+  assert.deepEqual(match.getState().tripleteCells, []);
   await assert.rejects(command(match, 'solve', {solution: ROUNDS[5][2]}), {statusCode: 409});
   await command(match, 'start-triplete');
+  const seed = match.getState().superfastSeed;
+  assert.ok(Number.isInteger(seed) && seed > 0);
+  const expectedOrder = Rules.tripleteRevealOrder(ROUNDS[5][2], seed);
   advance(4999);
   assert.equal(match.tick(), false);
   advance(1);
   assert.equal(match.tick(), true);
-  assert.equal(match.getState().letters.length, 1);
+  assert.deepEqual(match.getState().tripleteCells, [expectedOrder[0]]);
+  assert.deepEqual(match.getState().letters, []);
   assert.equal(match.getState().tripleteExpired, false);
-  const uniqueCount = Rules.distinctLettersInOrder(ROUNDS[5][2]).length;
-  for (let i = 1; i < uniqueCount; i++) { advance(5000); match.tick(); }
+  const totalCells = Rules.letterCellIndexes(ROUNDS[5][2]).length;
+  assert.ok(totalCells > 1);
+  assert.ok(expectedOrder.includes(0));
+  for (let i = 1; i < totalCells; i++) { advance(5000); match.tick(); }
+  assert.deepEqual(match.getState().tripleteCells, expectedOrder);
   assert.equal(match.getState().tripleteExpired, true);
   await assert.rejects(command(match, 'solve', {solution: ROUNDS[5][2]}), {statusCode: 409});
 });
@@ -356,7 +420,7 @@ test('match reload recovers score, wheel state and a safely paused timer', async
   let clock = 100000;
   const first = createMatch({
     now: () => clock,
-    pickWheelIndex: () => 0,
+    randomSpin: () => ({index: 0, turns: 4, durationMs: 3000}),
     storage,
     initialState: createInitialState(clock)
   });
@@ -371,8 +435,59 @@ test('match reload recovers score, wheel state and a safely paused timer', async
   const recovered = createMatch({now: () => clock, storage});
   assert.equal(recovered.getState().score, first.getState().score);
   assert.equal(recovered.getState().pendingValue, first.getState().pendingValue);
+  assert.equal(recovered.getState().spinMotion, null);
   assert.equal(recovered.getState().deadline, 0);
   assert.equal(recovered.getState().remaining, 0);
+  await command(recovered, 'letter', {letter: 'C'});
+  assert.equal(recovered.getState().lastWheelResult.status, 'hit');
+});
+
+test('full match reset returns every game field to the initial state and clears undo history', async () => {
+  const {match} = fixture({index: 4, score: 1250});
+  await command(match, 'letter', {letter: 'A'});
+  await command(match, 'spin');
+  await command(match, 'letter', {letter: 'C'});
+  await command(match, 'audio-play');
+  assert.ok(match.getState().score > 0);
+
+  await command(match, 'reset-match');
+  const reset = match.getState();
+  assert.equal(reset.index, 0);
+  assert.equal(reset.scene, 'intro');
+  assert.equal(reset.score, 0);
+  assert.deepEqual(reset.letters, []);
+  assert.equal(reset.solved, false);
+  assert.equal(reset.pendingValue, 0);
+  assert.equal(reset.sector, '');
+  assert.equal(reset.spinId, 0);
+  assert.equal(reset.spinMotion, null);
+  assert.equal(reset.lastWheelResult, null);
+  assert.equal(reset.media, 'stopped');
+  assert.equal(reset.audioOutput, 'tv');
+  assert.equal(reset.bonus, false);
+  await assert.rejects(command(match, 'undo'), {statusCode: 409});
+  await assert.rejects(command(match, 'reset-match', {}, 'tv'), {statusCode: 403});
+});
+
+test('audio output defaults to TV and can be changed only by regia', async () => {
+  const {match} = fixture();
+  assert.equal(match.getState().audioOutput, 'tv');
+  await command(match, 'set-audio-output', {output: 'regia'});
+  assert.equal(match.getState().audioOutput, 'regia');
+  await command(match, 'set-audio-output', {output: 'tv'});
+  assert.equal(match.getState().audioOutput, 'tv');
+  await assert.rejects(command(match, 'set-audio-output', {output: 'browser'}, 'regia'), {statusCode: 400});
+  await assert.rejects(command(match, 'set-audio-output', {output: 'regia'}, 'tv'), {statusCode: 403});
+});
+
+test('regia can request an audio test without changing the selected output', async () => {
+  const {match} = fixture();
+  await command(match, 'audio-test');
+  assert.equal(match.getState().audioTestId, 1);
+  assert.equal(match.getState().audioOutput, 'tv');
+  await command(match, 'audio-test');
+  assert.equal(match.getState().audioTestId, 2);
+  await assert.rejects(command(match, 'audio-test', {}, 'tv'), {statusCode: 403});
 });
 
 test('a failed state persistence write rolls back the command in memory', async () => {
@@ -381,7 +496,7 @@ test('a failed state persistence write rolls back the command in memory', async 
   const match = createMatch({
     now: () => 100000,
     initialState: state,
-    pickWheelIndex: () => 0,
+    randomSpin: () => ({index: 0, turns: 4, durationMs: 3000}),
     storage: {load: () => null, save: () => { throw new Error('disk unavailable'); }}
   });
   const before = match.getState();

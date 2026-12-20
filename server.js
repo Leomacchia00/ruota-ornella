@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {projectRegiaSnapshot, projectTvSnapshot} = require('./server/projections.js');
 const {createMatch} = require('./server/match.js');
+const SfxAudio = require('./server/sfx-audio.js');
 
 const COOKIE_NAME = 'ruota_session';
 const BODY_LIMIT = 16 * 1024;
@@ -30,7 +31,7 @@ const STATIC_ASSETS = new Map([
 ]);
 const REGIA_COMMANDS = new Set([
   'spin', 'letter', 'vowel', 'solve', 'select-round', 'score', 'start-triplete', 'start-wonder', 'stop-timer', 'undo',
-  'panic', 'reveal', 'reset-round', 'scene', 'next', 'audio-play', 'audio-stop'
+  'panic', 'reveal', 'reset-round', 'reset-match', 'scene', 'next', 'audio-play', 'audio-stop', 'set-audio-output', 'audio-test'
 ]);
 const TV_COMMANDS = new Set(['spin']);
 
@@ -94,6 +95,7 @@ function createServer(options = {}) {
   const sessions = new Map();
   const clients = new Set();
   const commandResults = new Map();
+  const audioStatuses = {tv: {ready: false, updatedAt: 0}, regia: {ready: false, updatedAt: 0}};
   const allowedHosts = privateHostNames();
   let regiaClaimed = false;
   let sequence = 0;
@@ -102,7 +104,7 @@ function createServer(options = {}) {
     config: options.wheelConfig,
     storageFile: options.storageFile,
     now: options.now,
-    pickWheelIndex: options.pickWheelIndex
+    randomSpin: options.randomSpin
   };
   if (Object.hasOwn(options, 'storage')) matchOptions.storage = options.storage;
   const match = options.match || (typeof options.commandHandler === 'function' ? null : createMatch(matchOptions));
@@ -149,6 +151,8 @@ function createServer(options = {}) {
     const current = match ? match.getState() : state;
     const snapshot = match ? match.snapshot(role) : role === 'regia' ? projectRegiaSnapshot(state, options.wheelConfig) : projectTvSnapshot(state, options.wheelConfig);
     snapshot.media = current.media === 'playing' ? 'playing' : 'stopped';
+    snapshot.audioStatus = audioStatuses[role] || {ready: false, updatedAt: 0};
+    if (role === 'regia') snapshot.tvAudioStatus = audioStatuses.tv;
     snapshot.audioAvailable = Boolean(current.index === 4 && current.scene === 'board' && fs.existsSync(musicalAudioPath));
     if (role === 'tv') {
       snapshot.finalVideoAvailable = Boolean(current.index === 12 && current.scene === 'video' && current.finalSolvedCorrect && fs.existsSync(finalVideoPath));
@@ -277,13 +281,42 @@ function createServer(options = {}) {
       : hostHeader.split(':')[0];
     if (!allowedHosts.has(hostName)) { sendJson(response, 421, {error: 'Host not allowed'}); return; }
 
-    if (pathname.startsWith('/api/')) {
-      response.setHeader('Cache-Control', 'no-store');
-      if ((request.method === 'POST') && !sameOrigin(request)) {
-        sendJson(response, 403, {error: 'Cross-origin request rejected'});
-        return;
-      }
-      if (pathname === '/api/session' && request.method === 'GET') {
+      if (pathname.startsWith('/api/')) {
+        response.setHeader('Cache-Control', 'no-store');
+        if ((request.method === 'POST') && !sameOrigin(request)) {
+          sendJson(response, 403, {error: 'Cross-origin request rejected'});
+          return;
+        }
+        if (pathname === '/api/audio-status' && request.method === 'POST') {
+          const session = sessionFor(request);
+          if (!session) { sendJson(response, 401, {error: 'Session authentication required'}); return; }
+          try {
+            const body = await readJson(request);
+            if (typeof body.ready !== 'boolean') { sendJson(response, 400, {error: 'Boolean audio readiness required'}); return; }
+            audioStatuses[session.role] = {ready: body.ready, updatedAt: Date.now()};
+            broadcast();
+            sendJson(response, 200, {accepted: true});
+          } catch (error) { sendJson(response, error.statusCode || 400, {error: error.message}); }
+          return;
+        }
+        if (pathname === '/api/session/reset' && request.method === 'POST') {
+          try {
+            const body = await readJson(request);
+            if (body.confirm !== true) { sendJson(response, 400, {error: 'Confirmation required to reset browser sessions'}); return; }
+            for (const client of clients) {
+              try { client.response.end(); } catch {}
+            }
+            clients.clear();
+            sessions.clear();
+            commandResults.clear();
+            audioStatuses.tv = {ready: false, updatedAt: 0};
+            audioStatuses.regia = {ready: false, updatedAt: 0};
+            regiaClaimed = false;
+            sendJson(response, 200, {reset: true, matchPreserved: true});
+          } catch (error) { sendJson(response, error.statusCode || 400, {error: error.message}); }
+          return;
+        }
+        if (pathname === '/api/session' && request.method === 'GET') {
         const session = sessionFor(request);
         if (!session) { sendJson(response, 401, {error: 'Session authentication required'}); return; }
         sendJson(response, 200, {role: session.role, tvPaired: sessionsHasRole('tv')});
@@ -293,6 +326,16 @@ function createServer(options = {}) {
         const session = sessionFor(request);
         if (!session) { sendJson(response, 401, {error: 'Session authentication required'}); return; }
         sendJson(response, 200, snapshotFor(session.role));
+        return;
+      }
+      if (pathname.startsWith('/api/sfx/') && (request.method === 'GET' || request.method === 'HEAD')) {
+        const session = sessionFor(request);
+        if (!session) { sendJson(response, 401, {error: 'Session authentication required'}); return; }
+        const match = pathname.match(/^\/api\/sfx\/([A-Za-z]+)\.wav$/);
+        if (!match || !SfxAudio.isSfxName(match[1])) { sendJson(response, 404, {error: 'Sound effect not found'}); return; }
+        const wav = SfxAudio.renderSfx(match[1]);
+        response.writeHead(200, {'Content-Type': 'audio/wav', 'Content-Length': wav.length, 'Cache-Control': 'no-store'});
+        response.end(request.method === 'HEAD' ? undefined : wav);
         return;
       }
       if (pathname === '/api/musical-audio' && (request.method === 'GET' || request.method === 'HEAD')) {

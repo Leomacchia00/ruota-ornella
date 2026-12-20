@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const Rules = require('../wheel-rules.js');
+const {sectorAtAngle} = require('../wheel-rules.js');
 const {createServer} = require('../server.js');
 const {createInitialState} = require('../server/match.js');
 const {ROUNDS} = require('../server/game-data.js');
@@ -126,10 +127,18 @@ test('TV can request spin but cannot invoke regia-only commands', async t => {
   assert.equal(letter.status, 200);
   const conflictingReplay = await post(app.baseUrl, '/api/commands', {command: 'letter', value: 'B', commandId: 'regia-01'}, clients.regiaCookie);
   assert.equal(conflictingReplay.status, 409);
-  assert.deepEqual(calls, [{command: 'spin', role: 'tv'}, {command: 'letter', role: 'regia'}]);
+  const route = await post(app.baseUrl, '/api/commands', {command: 'set-audio-output', output: 'regia', commandId: 'audio-route-1'}, clients.regiaCookie);
+  assert.equal(route.status, 200);
+  const tvRoute = await post(app.baseUrl, '/api/commands', {command: 'set-audio-output', output: 'tv', commandId: 'audio-route-2'}, clients.tvCookie);
+  assert.equal(tvRoute.status, 403);
+  assert.deepEqual(calls, [
+    {command: 'spin', role: 'tv'},
+    {command: 'letter', role: 'regia'},
+    {command: 'set-audio-output', role: 'regia'}
+  ]);
 });
 
-test('each local role can be claimed once without any pairing code', async t => {
+test('one regia and one TV can claim the unique roles without pairing codes', async t => {
   const app = await start();
   t.after(() => closeServer(app.server));
   const valid = await post(app.baseUrl, '/api/session/claim', {});
@@ -137,6 +146,78 @@ test('each local role can be claimed once without any pairing code', async t => 
   assert.equal((await post(app.baseUrl, '/api/session/claim', {})).status, 409);
   assert.equal((await post(app.baseUrl, '/api/session/join-tv', {})).status, 200);
   assert.equal((await post(app.baseUrl, '/api/session/join-tv', {})).status, 409);
+});
+
+test('home session reset clears role leases, disconnects clients and preserves the match', async t => {
+  const initialState = Object.assign(createInitialState(100000), {scene: 'board', score: 735});
+  const app = await start({commandHandler: null, initialState});
+  t.after(() => closeServer(app.server));
+  const clients = await pairClients(app.baseUrl);
+
+  assert.equal((await post(app.baseUrl, '/api/session/reset', {})).status, 400);
+  const reset = await post(app.baseUrl, '/api/session/reset', {confirm: true});
+  assert.equal(reset.status, 200);
+  assert.deepEqual(await reset.json(), {reset: true, matchPreserved: true});
+  assert.equal((await fetch(app.baseUrl + '/api/session', {headers: {cookie: clients.regiaCookie}})).status, 401);
+  assert.equal((await post(app.baseUrl, '/api/commands', {command: 'spin', commandId: 'stale-session'}, clients.tvCookie)).status, 401);
+
+  const regia = await post(app.baseUrl, '/api/session/claim', {});
+  assert.equal(regia.status, 200);
+  assert.equal((await post(app.baseUrl, '/api/session/claim', {})).status, 409);
+  const tv1 = await post(app.baseUrl, '/api/session/join-tv', {});
+  const tv2 = await post(app.baseUrl, '/api/session/join-tv', {});
+  assert.equal(tv1.status, 200);
+  assert.equal(tv2.status, 409);
+  const state = await fetch(app.baseUrl + '/api/snapshot', {headers: {cookie: cookieFrom(regia)}}).then(response => response.json());
+  assert.equal(state.score, 735);
+});
+
+test('regia full-match reset broadcasts a fresh game to both roles without releasing them', async t => {
+  const initialState = Object.assign(createInitialState(100000), {scene: 'board', index: 4, score: 900, audioOutput: 'regia'});
+  const app = await start({commandHandler: null, initialState});
+  t.after(() => closeServer(app.server));
+  const clients = await pairClients(app.baseUrl);
+
+  const reset = await post(app.baseUrl, '/api/commands', {command: 'reset-match', commandId: 'regia-reset-001'}, clients.regiaCookie);
+  assert.equal(reset.status, 200);
+  const regia = await fetch(app.baseUrl + '/api/snapshot', {headers: {cookie: clients.regiaCookie}}).then(response => response.json());
+  const tv = await fetch(app.baseUrl + '/api/snapshot', {headers: {cookie: clients.tvCookie}}).then(response => response.json());
+  assert.equal(regia.index, 0);
+  assert.equal(regia.scene, 'intro');
+  assert.equal(regia.score, 0);
+  assert.equal(regia.audioOutput, 'tv');
+  assert.equal(tv.index, 0);
+  assert.equal(tv.score, 0);
+  assert.equal((await fetch(app.baseUrl + '/api/session', {headers: {cookie: clients.tvCookie}})).status, 200);
+  const forbidden = await post(app.baseUrl, '/api/commands', {command: 'reset-match', commandId: 'tv-reset-0001'}, clients.tvCookie);
+  assert.equal(forbidden.status, 403);
+});
+
+test('TV reports audio readiness and regia receives it without changing match score', async t => {
+  const app = await start({commandHandler: null, initialState: Object.assign(createInitialState(100000), {scene: 'board', score: 420})});
+  t.after(() => closeServer(app.server));
+  const clients = await pairClients(app.baseUrl);
+  assert.equal((await post(app.baseUrl, '/api/audio-status', {ready: true})).status, 401);
+  assert.equal((await post(app.baseUrl, '/api/audio-status', {ready: 'yes'}, clients.tvCookie)).status, 400);
+  const reported = await post(app.baseUrl, '/api/audio-status', {ready: true}, clients.tvCookie);
+  assert.equal(reported.status, 200);
+  const regia = await fetch(app.baseUrl + '/api/snapshot', {headers: {cookie: clients.regiaCookie}}).then(response => response.json());
+  assert.equal(regia.tvAudioStatus.ready, true);
+  assert.equal(regia.score, 420);
+});
+
+test('paired clients can fetch local WAV effects while anonymous requests are rejected', async t => {
+  const app = await start();
+  t.after(() => closeServer(app.server));
+  const anonymous = await fetch(app.baseUrl + '/api/sfx/test.wav');
+  assert.equal(anonymous.status, 401);
+  const clients = await pairClients(app.baseUrl);
+  const response = await fetch(app.baseUrl + '/api/sfx/test.wav', {headers: {cookie: clients.tvCookie}});
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'audio/wav');
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
+  assert.equal((await fetch(app.baseUrl + '/api/sfx/unknown.wav', {headers: {cookie: clients.tvCookie}})).status, 404);
 });
 
 test('mutating API requests reject a foreign Origin', async t => {
@@ -178,7 +259,8 @@ test('static serving is limited to public client assets and rejects traversal', 
 
 test('default server owns the spin and broadcasts only role-specific snapshots', async t => {
   const initialState = Object.assign(createInitialState(100000), {scene: 'board'});
-  const app = await start({commandHandler: null, initialState, pickWheelIndex: () => 0});
+  const expectedSpin = {targetAngle: 1440 + 292.5, durationMs: 3000};
+  const app = await start({commandHandler: null, initialState, randomSpin: () => ({index: 4, turns: 4, durationMs: 3000})});
   t.after(() => closeServer(app.server));
   const clients = await pairClients(app.baseUrl);
   const regiaResponse = await fetch(app.baseUrl + '/api/events', {headers: {cookie: clients.regiaCookie}});
@@ -194,8 +276,13 @@ test('default server owns the spin and broadcasts only role-specific snapshots',
   const spinAck = await spinResponse.json();
   assert.deepEqual(spinAck, {accepted: true, commandId: 'spin-0001'});
   const [updatedRegia, updatedTv] = await Promise.all([nextSseSnapshot(regiaReader), nextSseSnapshot(tvReader)]);
-  assert.equal(updatedRegia.wheel.pendingValue, Rules.buildWheelSegments()[0].value);
+  assert.equal(updatedRegia.wheel.pendingValue, Rules.buildWheelSegments()[sectorAtAngle(updatedRegia.wheel.motion.targetAngle, Rules.buildWheelSegments().length)].value);
   assert.equal(updatedTv.wheel.pendingValue, updatedRegia.wheel.pendingValue);
+  assert.deepEqual(updatedTv.wheel.motion, updatedRegia.wheel.motion);
+  assert.equal(updatedTv.wheel.motion.durationMs, 3000);
+  assert.equal(updatedTv.wheel.motion.targetAngle, expectedSpin.targetAngle);
+  assert.ok(updatedTv.wheel.motion.durationMs < 12000);
+  assert.ok(JSON.stringify(updatedTv.wheel.motion).length < 200);
   assert.ok(!JSON.stringify(updatedTv).includes(initialRegia.round.phrase));
   await Promise.all([regiaReader.cancel(), tvReader.cancel()]);
 });
