@@ -8,7 +8,7 @@ Webapp per una puntata a sorpresa in occasione della laurea di Ornella in Tecnol
 
 La [roadmap completa v0.3–v1.0](docs/ROADMAP.md) contiene la scaletta ufficiale, le decisioni confermate e i criteri di completamento.
 
-**In sviluppo:** la TV adatta la larghezza delle tessere, la ruota ha rotazione/decelerazione e sospensione del risultato, e la soluzione completa si rivela con flip simultaneo e onda "ola". Il Round Musicale usa l'audio locale condiviso fra regia e TV; il video finale è una pagina segnaposto. Effetti sonori sintetizzati via Web Audio (nessun file da licenziare) e grafica ispirata al game show sono attivi sulla TV. Restano la prova responsive sul televisore reale e il test del telecomando/browser HITACHI.
+**In sviluppo:** la TV adatta la larghezza delle tessere, la ruota ha rotazione/decelerazione e sospensione del risultato, e la soluzione completa si rivela con flip simultaneo e onda "ola". Il Round Musicale usa l'audio locale condiviso fra regia e TV; il video finale è una pagina segnaposto. Effetti sonori sintetizzati come WAV locali a 44,1kHz (inviluppi morbidi, toni stratificati) e riprodotti via HTMLAudio — un solo motore, compatibile con tutti i dispositivi. Grafica ispirata al game show attiva sulla TV. Restano la prova responsive sul televisore reale e il test del telecomando/browser HITACHI.
 
 **Nota:** il server locale anticipa la sincronizzazione necessaria per questa modalità TV. Non usa GitHub Pages né un servizio cloud.
 
@@ -24,12 +24,12 @@ Questa è la prima versione HTML/CSS/JavaScript già realizzata. Prima di migrar
 - Express con bancarotta totale, Round Musicale con obiettivo frase e Triplete/Superfast avviabili con Start
 - CruciRuota a incroci e tre tabelloni della Ruota delle Meraviglie con un unico timer finale da 60 secondi
 - Tabelloni TV dimensionati sulle righe effettive; lettere di gioco rivelate in sequenza con flip alternati L→R / R→L; reveal e Meraviglie con flip simultaneo + onda "ola"
-- Ruota con animazione di 2,4 secondi, sospensione di 0,8 secondi, risultato nascosto fino al termine, palette cromatica da game show, bulbi perimetrali e "toc" a ogni spicchio
-- Effetti sonori sintetizzati (Web Audio, zero asset esterni): lettera presente/assente, vocale, soluzione giusta/sbagliata, bancarotta, ticchettio finale e buzzer delle Meraviglie
+- Ruota TV a tutto schermo durante il giro, con spinta variabile, inerzia e urti sui pioli simulati dal server; il risultato emerge ingrandito dalla ruota e vola nel pannello sotto il tabellone, dove mostra il valore × occorrenze o la penalità
+- Effetti sonori sintetizzati come WAV locali a 44,1kHz (toni stratificati, inviluppi morbidi, zero asset esterni) riprodotti tramite HTMLAudio: lettera presente/assente, vocale, soluzione giusta/sbagliata, bancarotta, ticchettio finale e buzzer delle Meraviglie. L'uscita è selezionabile dalla regia e di default è la TV; “riduci animazioni” non silenzia l'audio. **Prova audio TV** in regia invia un tono e mostra la readiness riportata dal dispositivo; il browser richiede comunque un gesto locale sul tablet/TV per autorizzare l'audio
 - Grafica TV da game show: tessere verde fluo con lettere bianche, luci perimetrali animate (dorate alla soluzione), raggi "sunburst" dietro il tabellone, montepremi a cifre dorate con conteggio animato, wipe dorato al cambio manche, scintille sui titoli delle Meraviglie
 - Wonder 2: `VERSO L'INFINITO E OLTRE!`, con prima/ultima lettera per ogni run di lettere
 - Diagnostica browser e client TV legacy con polling HTTP per browser datati
-- Audio del Round Musicale servito dal computer host ai browser collegati, con play/stop dalla regia e sblocco manuale se la TV blocca l'autoplay
+- Audio del Round Musicale servito dal computer host al dispositivo di uscita scelto dalla regia, con play/stop condivisi e sblocco manuale se il browser blocca l'autoplay
 - Pagina segnaposto per il video finale non ancora disponibile
 
 **Da completare:** prova su TV HITACHI e telecomando reale, verifica responsive, conferma dei valori numerici proposti, versione strumentale autorizzata del brano e video finale. L'editor delle manche resta facoltativo.
@@ -42,7 +42,7 @@ Richiede Node.js 20 o successivo. Avviare il server applicativo dalla cartella d
 node server.js
 ```
 
-Il server stampa l'indirizzo Wi-Fi da usare su entrambi i dispositivi. Aprirlo sul telefono e nel browser integrato della TV, entrambi sulla stessa Wi-Fi, quindi scegliere **Apri la regia** sul telefono e **Apri lo schermo TV** sul televisore dalla Home. Il ruolo viene assegnato automaticamente: non ci sono codici né un secondo pulsante di collegamento. Se il server segnala che l'interfaccia Wi-Fi non è identificabile, controllare gli indirizzi candidati stampati e impostare `HOST=<indirizzo Wi-Fi>` quando si avvia il server. Dal telecomando, focalizzare **GIRA LA RUOTA** e premere **OK/Invio**. La regia resta responsabile di round, lettere, soluzioni, Start/Stop del finale e PANIC. Il timer è presente solo nella Ruota delle Meraviglie e non si azzera tra Meraviglia 1, 2 e 3.
+Il server stampa l'indirizzo Wi-Fi da usare su entrambi i dispositivi. Aprirlo sul telefono e nel browser integrato della TV, entrambi sulla stessa Wi-Fi, quindi scegliere **Apri la regia** sul telefono e **Apri lo schermo TV** sul televisore dalla Home. È ammessa una sola Regia e una sola TV. Se un ruolo resta bloccato dopo la chiusura del browser, dalla Home usare **Resetta connessioni**: Regia e TV dovranno riaprire i ruoli, ma la partita non viene azzerata. Il ruolo viene assegnato automaticamente: non ci sono codici né un secondo pulsante di collegamento. Se il server segnala che l'interfaccia Wi-Fi non è identificabile, controllare gli indirizzi candidati stampati e impostare `HOST=<indirizzo Wi-Fi>` quando si avvia il server. Dal telecomando, focalizzare **GIRA LA RUOTA** e premere **OK/Invio**. La regia resta responsabile di round, lettere, soluzioni, Start/Stop del finale e PANIC. Il timer è presente solo nella Ruota delle Meraviglie e non si azzera tra Meraviglia 1, 2 e 3.
 
 - Regia: `<indirizzo Wi-Fi stampato dal server>/#regia`
 - Schermo TV: `<indirizzo Wi-Fi stampato dal server>/#tv`
@@ -58,7 +58,7 @@ Non usare `python -m http.server` per una partita sincronizzata: è solo un serv
 
 - Il video finale **non è incluso**: dopo la soluzione corretta compare una schermata segnaposto; è disponibile anche `/video-placeholder.html`. In futuro una copia legittima potrà essere salvata sul computer host come `media/finale.mp4`.
 - Il file attualmente presente è `Rita Pavone - Viva la pappa col pomodoro (Official Audio).mp3`: viene servito solo durante il Round Musicale a regia e TV autenticati, senza essere pubblicato come asset statico. Il nome **non indica una versione strumentale**: prima della festa verificare che sia la versione desiderata e che il suo uso sia autorizzato. Il file è escluso da Git tramite `.gitignore` e va copiato separatamente sul computer host.
-- Ruota, costi, penalità e bonus sono configurabili in `wheel-rules.js`; i valori attuali sono proposte da confermare, non definitivi.
+- Punteggio confermato: ruota `100×3, 150×4, 200×4, 250×4, 300×3, 400×3, 500×2, 600×1` (media 266,67 punti per giro), vocale 1000, consonante assente −200, soluzione errata −500, soluzione corretta +500.
 - Il timer da 60 secondi appartiene solo alla Ruota delle Meraviglie: Start/Stop sono per fase, ma il tempo restante è unico e persistente.
 - Non attivare Pages finché non è stata decisa la strategia per mantenere segreta la sorpresa.
 

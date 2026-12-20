@@ -1,155 +1,121 @@
 'use strict';
 
 (function (root) {
-  var VOLUME = 0.22;
+  var VOLUME = 0.3;
+  var SOUND_NAMES = ['tick', 'land', 'hit', 'hitCascade', 'miss', 'vowel', 'correct', 'wrong', 'bankrupt', 'beep', 'tock', 'buzzer', 'test', 'swoosh'];
 
   function createSfx(options) {
     var opts = options || {};
-    var context = null;
-    var master = null;
     var enabled = opts.enabled !== false;
-    var reducedMotion = Boolean(opts.reducedMotion);
+    var gestureUnlocked = false;
+    var pools = Object.create(null);
+    var lastError = '';
 
     function supported() {
-      return typeof root.AudioContext === 'function' || typeof root.webkitAudioContext === 'function';
+      return typeof root.Audio === 'function' || Boolean(root.HTMLAudioElement && root.document);
     }
 
-    function ensureContext() {
-      if (!supported()) return null;
-      if (!context) {
-        var Ctor = root.AudioContext || root.webkitAudioContext;
-        try { context = new Ctor(); } catch (error) { context = null; }
-        if (!context) return null;
-        master = context.createGain();
-        master.gain.value = VOLUME;
-        master.connect(context.destination);
+    function makeAudio(name) {
+      var url = '/api/sfx/' + name + '.wav';
+      if (typeof root.Audio === 'function') return new root.Audio(url);
+      if (root.HTMLAudioElement && root.document) {
+        var element = root.document.createElement('audio');
+        element.src = url;
+        return element;
       }
-      if (context.state === 'suspended' && context.resume) context.resume();
-      return context;
+      return null;
     }
 
-    function unlock() {
-      ensureContext();
-    }
-
-    function now() {
-      return context.currentTime;
-    }
-
-    function tone(frequency, start, duration, type, peak, endFrequency) {
-      var oscillator = context.createOscillator();
-      var gain = context.createGain();
-      oscillator.type = type || 'sine';
-      oscillator.frequency.setValueAtTime(frequency, start);
-      if (endFrequency) oscillator.frequency.exponentialRampToValueAtTime(Math.max(1, endFrequency), start + duration);
-      gain.gain.setValueAtTime(0, start);
-      gain.gain.linearRampToValueAtTime(peak, start + 0.008);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-      oscillator.connect(gain);
-      gain.connect(master);
-      oscillator.start(start);
-      oscillator.stop(start + duration + 0.02);
-    }
-
-    function noise(start, duration, filterFrequency, peak, sweepTo) {
-      var length = Math.max(1, Math.floor(context.sampleRate * duration));
-      var buffer = context.createBuffer(1, length, context.sampleRate);
-      var data = buffer.getChannelData(0);
-      for (var i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
-      var source = context.createBufferSource();
-      source.buffer = buffer;
-      var filter = context.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(filterFrequency, start);
-      if (sweepTo) filter.frequency.exponentialRampToValueAtTime(sweepTo, start + duration);
-      var gain = context.createGain();
-      gain.gain.setValueAtTime(peak, start);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-      source.connect(filter);
-      filter.connect(gain);
-      gain.connect(master);
-      source.start(start);
-      source.stop(start + duration + 0.02);
-    }
-
-    var sounds = {
-      tick: function () {
-        var t = now();
-        noise(t, 0.03, 2400, 0.5);
-        tone(1900, t, 0.03, 'square', 0.12);
-      },
-      land: function () {
-        var t = now();
-        tone(880, t, 0.12, 'triangle', 0.5);
-        tone(1318, t + 0.1, 0.35, 'triangle', 0.45);
-      },
-      hit: function () {
-        var t = now();
-        tone(1046, t, 0.1, 'triangle', 0.5);
-        tone(1568, t + 0.07, 0.22, 'triangle', 0.4);
-      },
-      hitCascade: function () {
-        var t = now();
-        var steps = [1046, 1318, 1568, 2093];
-        for (var i = 0; i < steps.length; i++) tone(steps[i], t + i * 0.06, 0.16, 'triangle', 0.4);
-      },
-      miss: function () {
-        var t = now();
-        tone(196, t, 0.28, 'sawtooth', 0.4, 130);
-        noise(t, 0.16, 320, 0.22);
-      },
-      vowel: function () {
-        var t = now();
-        tone(1568, t, 0.08, 'square', 0.25);
-        tone(2093, t + 0.08, 0.08, 'square', 0.25);
-        tone(2637, t + 0.16, 0.2, 'square', 0.22);
-      },
-      correct: function () {
-        var t = now();
-        var melody = [523, 659, 784, 1046, 784, 1046];
-        for (var i = 0; i < melody.length; i++) {
-          tone(melody[i], t + i * 0.11, 0.3, 'triangle', 0.42);
-          tone(melody[i] * 2, t + i * 0.11, 0.18, 'sine', 0.18);
+    function ensurePools() {
+      if (!supported()) return false;
+      for (var i = 0; i < SOUND_NAMES.length; i++) {
+        var name = SOUND_NAMES[i];
+        if (pools[name]) continue;
+        var voices = name === 'tick' ? 3 : 1;
+        var pool = [];
+        for (var j = 0; j < voices; j++) {
+          var element = makeAudio(name);
+          if (!element) return false;
+          element.preload = 'auto';
+          element.volume = VOLUME;
+          pool.push({element: element});
         }
-        noise(t + 0.45, 1.3, 1600, 0.3, 900);
-        noise(t + 0.45, 1.3, 500, 0.2);
-      },
-      wrong: function () {
-        var t = now();
-        tone(233, t, 0.18, 'square', 0.4, 180);
-        tone(185, t + 0.18, 0.3, 'square', 0.4, 130);
-      },
-      bankrupt: function () {
-        var t = now();
-        tone(1400, t, 0.9, 'sine', 0.35, 90);
-        noise(t + 0.85, 0.3, 200, 0.5);
-        tone(70, t + 0.9, 0.4, 'sine', 0.5, 45);
-      },
-      beep: function () {
-        var t = now();
-        tone(1244, t, 0.09, 'square', 0.3);
-      },
-      tock: function () {
-        var t = now();
-        tone(1100, t, 0.05, 'square', 0.3);
-      },
-      buzzer: function () {
-        var t = now();
-        tone(160, t, 0.9, 'sawtooth', 0.45, 150);
-        tone(163, t, 0.9, 'square', 0.25, 148);
-      },
-      swoosh: function () {
-        var t = now();
-        noise(t, 0.45, 500, 0.4, 3200);
+        pool.next = 0;
+        pools[name] = pool;
       }
-    };
+      return true;
+    }
+
+    function unlockRemaining() {
+      Object.keys(pools).forEach(function (name) {
+        if (name === 'test') return;
+        pools[name].forEach(function (voice) {
+          var element = voice.element;
+          var previousVolume = element.volume;
+          element.volume = 0.001;
+          try {
+            var result = element.play();
+            Promise.resolve(result).then(function () {
+              element.pause();
+              try { element.currentTime = 0; } catch (error) {}
+              element.volume = previousVolume;
+            }, function () { element.volume = previousVolume; });
+          } catch (error) { element.volume = previousVolume; }
+        });
+      });
+    }
+
+    function unlock(userGesture) {
+      if (userGesture !== true) return Promise.resolve(gestureUnlocked);
+      if (gestureUnlocked) return Promise.resolve(true);
+      if (!ensurePools()) return Promise.resolve(false);
+      var element = pools.test[0].element;
+      var previousVolume = element.volume;
+      element.volume = 0.001;
+      var result;
+      try {
+        result = element.play();
+        unlockRemaining();
+      }
+      catch (error) {
+        element.volume = previousVolume;
+        lastError = 'Audio play rejected';
+        return Promise.resolve(false);
+      }
+      return Promise.resolve(result).then(function () {
+        element.pause();
+        try { element.currentTime = 0; } catch (error) {}
+        element.volume = previousVolume;
+        gestureUnlocked = true;
+        lastError = '';
+        return true;
+      }, function () {
+        element.volume = previousVolume;
+        lastError = 'Audio play rejected';
+        return false;
+      });
+    }
 
     function play(name) {
-      if (!enabled || reducedMotion) return;
-      var sound = sounds[name];
-      if (!sound) return;
-      if (!ensureContext()) return;
-      try { sound(); } catch (error) {}
+      if (!enabled || !gestureUnlocked || SOUND_NAMES.indexOf(name) === -1 || !ensurePools()) return false;
+      var pool = pools[name];
+      var voice = pool[pool.next % pool.length];
+      pool.next = (pool.next + 1) % pool.length;
+      var element = voice.element;
+      try {
+        element.currentTime = 0;
+        element.volume = VOLUME;
+        var result = element.play();
+        if (result && typeof result.catch === 'function') result.catch(function () { lastError = 'Audio play rejected'; });
+        return true;
+      } catch (error) {
+        lastError = 'Audio play rejected';
+        return false;
+      }
+    }
+
+    function isReady() {
+      return gestureUnlocked;
     }
 
     function setEnabled(value) {
@@ -161,12 +127,18 @@
       return enabled;
     }
 
+    function getLastError() {
+      return lastError;
+    }
+
     return Object.freeze({
       unlock: unlock,
       play: play,
+      isReady: isReady,
       setEnabled: setEnabled,
       isEnabled: isEnabled,
-      supported: supported
+      supported: supported,
+      getLastError: getLastError
     });
   }
 

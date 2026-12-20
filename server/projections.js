@@ -17,7 +17,8 @@ function makeCell(char, position, wordLength, cellIndex, letters, solved, mode, 
   const letter = Rules.isLetter(char);
   const config = options || {};
   let visible = !letter || solved || letters.has(Rules.normalize(char)) ||
-    (mode === 'edges' && config.edgeVisible);
+    (mode === 'edges' && config.edgeVisible) ||
+    (config.revealedCellIndexes && config.revealedCellIndexes.has(cellIndex));
   if (letter && config.forceMask && !solved) visible = false;
   if (letter && mode === 'superfast' && !solved) {
     visible = letters.has(Rules.normalize(char)) || config.permanentCellIndexes.has(cellIndex) || config.previewCellIndex === cellIndex;
@@ -119,6 +120,7 @@ function projectTvSnapshot(state, wheelConfig) {
   const projectionOptions = {
     forceMask: finalMode && !wonderStageStarted,
     permanentCellIndexes: new Set(Array.isArray(current.superfastPermanentCells) ? current.superfastPermanentCells : []),
+    revealedCellIndexes: new Set(Array.isArray(current.tripleteCells) ? current.tripleteCells : []),
     previewCellIndex: Number.isInteger(current.superfastPreviewCellIndex) ? current.superfastPreviewCellIndex : null
   };
   const rows = mode === 'crossword'
@@ -130,6 +132,8 @@ function projectTvSnapshot(state, wheelConfig) {
   return {
     version: 1,
     role: 'tv',
+    audioOutput: current.audioOutput === 'regia' ? 'regia' : 'tv',
+    audioTestId: Number.isInteger(current.audioTestId) ? current.audioTestId : 0,
     index: round.index,
     scene: TV_SCENES.has(current.scene) ? current.scene : 'board',
     round: {title: round.title, hint: round.hint},
@@ -152,6 +156,8 @@ function projectTvSnapshot(state, wheelConfig) {
       angle: Number.isFinite(current.angle) ? current.angle : 0,
       sector: /^\d+$/.test(String(current.sector || '')) ? String(current.sector) : '',
       pendingValue: Number.isFinite(current.pendingValue) ? current.pendingValue : 0,
+      motion: current.pendingValue > 0 && current.spinMotion ? current.spinMotion : null,
+      lastResult: current.lastWheelResult || null,
       canSpin: Boolean(current.canSpin)
     },
     timer: {
@@ -181,6 +187,8 @@ function projectRegiaSnapshot(state, wheelConfig) {
   return {
     version: 1,
     role: 'regia',
+    audioOutput: current.audioOutput === 'regia' ? 'regia' : 'tv',
+    audioTestId: Number.isInteger(current.audioTestId) ? current.audioTestId : 0,
     serverTime: Number.isFinite(current.serverTime) ? current.serverTime : Date.now(),
     index: round.index,
     scene: typeof current.scene === 'string' ? current.scene : 'board',
@@ -198,6 +206,8 @@ function projectRegiaSnapshot(state, wheelConfig) {
       pendingValue: Number.isFinite(current.pendingValue) ? current.pendingValue : 0,
       angle: Number.isFinite(current.angle) ? current.angle : 0,
       sector: /^\d+$/.test(String(current.sector || '')) ? String(current.sector) : '',
+      motion: current.pendingValue > 0 && current.spinMotion ? current.spinMotion : null,
+      lastResult: current.lastWheelResult || null,
       canSpin: Boolean(current.canSpin)
     },
     scoring: {

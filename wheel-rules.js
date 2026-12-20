@@ -9,23 +9,22 @@
     provisional: true,
     wheel: Object.freeze({
       segments: Object.freeze([
-        Object.freeze({value: 100, count: 2, color: '#f77f00'}),
-        Object.freeze({value: 150, count: 3, color: '#ef476f'}),
+        Object.freeze({value: 100, count: 3, color: '#f77f00'}),
+        Object.freeze({value: 150, count: 4, color: '#ef476f'}),
+        Object.freeze({value: 200, count: 4, color: '#8338ec'}),
         Object.freeze({value: 250, count: 4, color: '#ffd60a'}),
-        Object.freeze({value: 300, count: 4, color: '#118ab2'}),
-        Object.freeze({value: 400, count: 4, color: '#06d6a0'}),
-        Object.freeze({value: 500, count: 3, color: '#8338ec'}),
-        Object.freeze({value: 550, count: 2, color: '#ef476f'}),
-        Object.freeze({value: 650, count: 1, color: '#ffd60a'}),
-        Object.freeze({value: 800, count: 1, color: '#06d6a0'})
+        Object.freeze({value: 300, count: 3, color: '#118ab2'}),
+        Object.freeze({value: 400, count: 3, color: '#06d6a0'}),
+        Object.freeze({value: 500, count: 2, color: '#d1495b'}),
+        Object.freeze({value: 600, count: 1, color: '#a7c957'})
       ]),
       roundIndexes: Object.freeze([0, 1, 2, 3, 4, 8, 9])
     }),
     scoring: Object.freeze({
-      vowelCost: 500,
+      vowelCost: 1000,
       solveBonus: 500,
-      absentConsonantPenaltyPoints: 100,
-      wrongSolvePenaltyPoints: 250
+      absentConsonantPenaltyPoints: 200,
+      wrongSolvePenaltyPoints: 500
     }),
     finale: Object.freeze({seconds: 60, timeoutGraceMs: 3000}),
     triplete: Object.freeze({
@@ -128,9 +127,22 @@
     return count;
   }
 
-  function nextAutoLetter(phrase, revealedLetters) {
-    const revealed = new Set((revealedLetters || []).map(normalize));
-    return distinctLettersInOrder(phrase).find(function (letter) { return !revealed.has(letter); }) || '';
+  function tripleteRevealOrder(phrase, seed) {
+    const indexes = letterCellIndexes(phrase);
+    const random = mulberry32(Number.isFinite(Number(seed)) ? Number(seed) : 0);
+    for (let i = indexes.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      const held = indexes[i];
+      indexes[i] = indexes[j];
+      indexes[j] = held;
+    }
+    return indexes;
+  }
+
+  function nextAutoCell(phrase, revealedCellIndexes, seed) {
+    const revealed = new Set(revealedCellIndexes || []);
+    const next = tripleteRevealOrder(phrase, seed).find(cellIndex => !revealed.has(cellIndex));
+    return next === undefined ? null : next;
   }
 
   function resolveConsonant(input, override) {
@@ -255,17 +267,28 @@
     return Math.min(letterCellIndexes(phrase).length, count);
   }
 
+  function sectorAtAngle(angle, sectorCount) {
+    if (!Number.isFinite(angle) || !Number.isInteger(sectorCount) || sectorCount < 1) {
+      throw new RangeError('A finite angle and positive sector count are required');
+    }
+    const step = 360 / sectorCount;
+    const rotation = ((angle % 360) + 360) % 360;
+    return Math.min(sectorCount - 1, Math.floor(((360 - rotation) % 360) / step));
+  }
+
   const api = Object.freeze({
     DEFAULT_CONFIG: DEFAULT_CONFIG,
     defaultConfig: DEFAULT_CONFIG,
     getConfig: getConfig,
     wheelAvailable: wheelAvailable,
     buildWheelSegments: buildWheelSegments,
+    sectorAtAngle: sectorAtAngle,
     normalize: normalize,
     isLetter: isLetter,
     distinctLettersInOrder: distinctLettersInOrder,
     countOccurrences: countOccurrences,
-    nextAutoLetter: nextAutoLetter,
+    tripleteRevealOrder: tripleteRevealOrder,
+    nextAutoCell: nextAutoCell,
     resolveConsonant: resolveConsonant,
     resolveVowel: resolveVowel,
     resolveSolveAttempt: resolveSolveAttempt,

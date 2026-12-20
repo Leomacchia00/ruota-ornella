@@ -15,6 +15,7 @@
   var audioError = '';
   var audioUnlockNeeded = false;
   var audioRound = -1;
+  var lastAudioTestId = null;
   var sfx = window.RuotaSfx ? window.RuotaSfx.createSfx({reducedMotion: reducedMotion}) : null;
   var previousBoardKey = '';
   var previousVisible = [];
@@ -88,6 +89,7 @@
   }
 
   function playLegacyAudio() {
+    if (snapshot && snapshot.audioOutput === 'regia') return;
     var element = ensureLegacyAudio(snapshot);
     if (!element) return;
     audioError = '';
@@ -107,6 +109,10 @@
   }
 
   function syncLegacyAudio(data) {
+    if (data && data.audioOutput === 'regia') {
+      stopLegacyAudio();
+      return;
+    }
     var element = ensureLegacyAudio(data);
     if (!element) return;
     var nextState = data.media === 'playing' ? 'playing' : 'stopped';
@@ -118,8 +124,9 @@
 
   function legacyMediaPanel(data) {
     if (!data || data.index !== 4) return '';
-    var status = !data.audioAvailable ? 'Brano non trovato sul computer host.' : audioError || (data.media === 'playing' ? 'Brano in riproduzione condiviso.' : 'Brano pronto; la regia può avviarlo.');
-    var unlock = audioUnlockNeeded || (data.media === 'playing' && audioElement && audioElement.paused);
+    var output = data.audioOutput === 'regia' ? 'Regia' : 'TV';
+    var status = !data.audioAvailable ? 'Brano non trovato sul computer host.' : audioError || (data.media === 'playing' ? 'Brano in riproduzione su ' + output + '.' : 'Brano pronto; uscita audio su ' + output + '.');
+    var unlock = data.audioOutput !== 'regia' && (audioUnlockNeeded || (data.media === 'playing' && audioElement && audioElement.paused));
     return '<div class="panel"><h3>ROUND MUSICALE</h3><p>Rita Pavone · Viva la pappa col pomodoro</p>' +
       '<p class="muted">File locale Official Audio · verificare la versione autorizzata prima della festa.</p>' +
       '<p class="status">' + escapeHtml(status) + '</p>' +
@@ -216,9 +223,24 @@
     return html;
   }
 
+  function legacyBoardLights() {
+    var html = '';
+    for (var i = 0; i < 32; i++) {
+      var side = Math.floor(i / 8);
+      var offset = ((i % 8) + 0.5) / 8 * 100;
+      var left = offset;
+      var top = 0;
+      if (side === 1) { left = 100; top = offset; }
+      if (side === 2) { left = 100 - offset; top = 100; }
+      if (side === 3) { left = 0; top = 100 - offset; }
+      html += '<span class="board-light" aria-hidden="true" style="left:' + left.toFixed(2) + '%;top:' + top.toFixed(2) + '%;--light-index:' + i + '"></span>';
+    }
+    return html;
+  }
+
   function renderBoard(board) {
     if (!board || !board.rows) return '';
-    var html = '<div class="panel legacy-board" id="legacy-board">';
+    var html = '<div class="panel legacy-board" id="legacy-board">' + legacyBoardLights();
     for (var i = 0; i < board.rows.length; i++) {
       var row = board.rows[i];
       html += '<div class="line">';
@@ -314,37 +336,50 @@
 
   function updateMotionDom() {
     if (!snapshot || !snapshot.wheel) return;
-    var wheelElement = document.getElementById('legacy-wheel');
     var resultElement = document.getElementById('legacy-result');
-    if (wheelElement) wheelElement.style.transform = 'rotate(' + motion.angle() + 'deg)';
     if (resultElement) resultElement.innerHTML = escapeHtml(resultText(snapshot.wheel));
   }
 
   function startMotionTicker() {
     if (motionTimer || !motion) return;
-    var lastTickIndex = -1;
+    var armed = false;
+    var lastSectorIndex = -1;
     motionTimer = setInterval(function () {
       var update = motion.update();
+      var soundOutput = !snapshot || snapshot.audioOutput !== 'regia';
       if (update.finished) {
         clearInterval(motionTimer);
         motionTimer = null;
         spinPending = false;
-        if (sfx) sfx.play('land');
+        if (sfx && soundOutput) sfx.play('land');
         render();
         return;
       }
+      var stateInfo = motion.getState();
+      if (!armed) {
+        armed = true;
+        var wheelElement = document.getElementById('legacy-wheel');
+        if (wheelElement) {
+          wheelElement.style.transition = 'transform ' + stateInfo.durationMs + 'ms cubic-bezier(0.215, 0.61, 0.355, 1)';
+          wheelElement.style.transform = 'rotate(' + stateInfo.targetAngle + 'deg)';
+        }
+      }
       var angle = motion.angle();
-      if (sfx && snapshot && snapshot.wheel && snapshot.wheel.segments && snapshot.wheel.segments.length) {
-        var step = 360 / snapshot.wheel.segments.length;
-        var index = Math.floor(((angle % 360) + 360) % 360 / step);
-        if (index !== lastTickIndex) { lastTickIndex = index; sfx.play('tick'); }
+      var segments = snapshot && snapshot.wheel && snapshot.wheel.segments;
+      if (segments && segments.length) {
+        var step = 360 / segments.length;
+        var index = Math.floor(((360 - ((angle % 360) + 360) % 360) % 360) / step);
+        if (index !== lastSectorIndex) {
+          lastSectorIndex = index;
+          if (sfx && soundOutput) sfx.play('tick');
+        }
       }
       updateMotionDom();
     }, 50);
   }
 
   function sfxSyncLegacy(previous, current) {
-    if (!sfx || !current) return;
+    if (!sfx || !current || current.audioOutput === 'regia') return;
     if (current.index !== (previous && previous.index)) sfx.play('swoosh');
     var before = previous && previous.letters ? previous.letters : [];
     var after = current.letters || [];
@@ -367,6 +402,42 @@
     if (!beforeStatus.wonderFailed && afterStatus.wonderFailed) sfx.play('buzzer');
   }
 
+  function reportLegacyAudioStatus(ready) {
+    var request = new XMLHttpRequest();
+    request.open('POST', '/api/audio-status', true);
+    request.setRequestHeader('Content-Type', 'application/json');
+    request.send(JSON.stringify({ready: Boolean(ready)}));
+  }
+
+  function unlockLegacyLocalAudio() {
+    if (!sfx || (snapshot && snapshot.audioOutput === 'regia')) return;
+    sfx.unlock(true).then(function (ready) {
+      reportLegacyAudioStatus(ready);
+      render();
+    });
+  }
+
+  function syncLegacyAudioTest(data) {
+    if (!data || typeof data.audioTestId !== 'number' || !sfx) return;
+    if (lastAudioTestId === null) {
+      lastAudioTestId = data.audioTestId;
+      reportLegacyAudioStatus(sfx.isReady());
+      return;
+    }
+    if (data.audioTestId === lastAudioTestId) return;
+    if (data.audioTestId < lastAudioTestId) {
+      lastAudioTestId = data.audioTestId;
+      return;
+    }
+    lastAudioTestId = data.audioTestId;
+    if (data.audioOutput === 'regia') return;
+    sfx.unlock(false).then(function () {
+      var ready = sfx.isReady();
+      reportLegacyAudioStatus(ready);
+      if (ready) sfx.play('test');
+    });
+  }
+
   function receive(data) {
     if (!data || data.role !== 'tv') {
       showError('Il server ha restituito una vista non valida.');
@@ -375,12 +446,13 @@
     var previous = snapshot;
     snapshot = data;
     connected = true;
+    syncLegacyAudioTest(data);
     syncLegacyAudio(data);
     sfxSyncLegacy(previous, data);
     if (data.wheel && data.wheel.enabled && previous && previous.wheel) {
       if (data.wheel.angle > previous.wheel.angle && (data.wheel.pendingValue || data.wheel.sector)) {
-        if (motion) {
-          motion.start(previous.wheel.angle, data.wheel.angle, {sector: data.wheel.sector, pendingValue: data.wheel.pendingValue});
+        if (motion && data.wheel.motion) {
+          motion.start(previous.wheel.angle, data.wheel.angle, {sector: data.wheel.sector, pendingValue: data.wheel.pendingValue}, data.wheel.motion);
           spinPending = true;
           startMotionTicker();
         }
@@ -442,8 +514,8 @@
     showError('Errore JavaScript: ' + message + '. Apri la diagnostica per verificare il browser.');
   };
 
-  document.addEventListener('click', function () { if (sfx) sfx.unlock(); });
-  document.addEventListener('keydown', function () { if (sfx) sfx.unlock(); });
+  document.addEventListener('click', unlockLegacyLocalAudio);
+  document.addEventListener('keydown', unlockLegacyLocalAudio);
 
   if (window.location.hash !== '#tv') {
     app.innerHTML = '<div class="panel"><h1>LA RUOTA DELLA FORTUNA</h1><p>Speciale laurea Ornella</p>' +

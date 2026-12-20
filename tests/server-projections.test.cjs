@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {ROUNDS, REVEAL_TEXT} = require('../server/game-data.js');
+const Rules = require('../wheel-rules.js');
 const {projectRegiaSnapshot, projectTvSnapshot} = require('../server/projections.js');
 
 const clientAssets = [
@@ -188,6 +189,24 @@ test('Wonder rounds expose a redacted feedback message; other rounds expose none
   assert.equal(regia.message, 'Consonante assente: −1 secondo');
 });
 
+test('Triplete reveals individual cells in random board order', () => {
+  const phrase = 'PAPPA PRONTA';
+  const seed = 99;
+  const first = Rules.nextAutoCell(phrase, [], seed);
+  const state = roundState(5, {tripleteStarted: true, tripleteCells: [first]});
+  const tv = projectTvSnapshot(state);
+  const visible = tv.board.rows.flat(2).filter(cell => cell.isLetter && cell.visible);
+  assert.equal(visible.length, 1);
+  assert.ok(visible[0].cellIndex === first);
+  assert.notEqual(first, 0);
+  const regia = projectRegiaSnapshot(state);
+  assert.deepEqual(
+    regia.board.rows.flat(2).filter(cell => cell.isLetter && cell.visible).map(cell => cell.cellIndex),
+    [first]
+  );
+  assert.ok(Rules.tripleteRevealOrder(phrase, seed).includes(first));
+});
+
 test('TV projection provides row-width metadata for responsive tile sizing', () => {
   const snapshot = projectTvSnapshot(roundState(0));
   assert.ok(Number.isFinite(snapshot.board.columns) && snapshot.board.columns > 0);
@@ -196,12 +215,103 @@ test('TV projection provides row-width metadata for responsive tile sizing', () 
   assert.match(tvCss, /container-type:\s*inline-size/);
   assert.match(tvCss, /90cqw\s*\/\s*var\(--board-columns\)/);
   assert.match(tvCss, /animation:tile-flip\s+\.6s/);
-  assert.match(tvCss, /\.wheel-wrap\.wheel-wrap--tv\{width:min\(100%,26vh,270px\)/);
+  assert.match(tvCss, /\.wheel-wrap\.wheel-wrap--tv\{width:min\(100%,29vh,300px\)/);
+  assert.match(tvCss, /\.wheel-wrap::before\{[^}]*border-radius:50%;[^}]*box-shadow:/);
+  assert.match(tvCss, /\.wheel::before\{[^}]*repeating-conic-gradient/);
+  assert.match(tvCss, /\.wheel-spin-overlay\{position:absolute;inset:0/);
+  assert.match(tvCss, /\.tv-console--wheel-spinning\{height:100vh;height:100svh;min-height:100svh\}/);
+  assert.match(tvCss, /\.wheel-wrap\.wheel-wrap--tv-fullscreen\{width:min\(82vmin,780px\)/);
+  assert.match(tvCss, /\.wheel-peg\{position:absolute/);
+  assert.match(tvCss, /\.wheel-pointer--hit\{animation:/);
+  assert.match(tvCss, /\.board-light\{[^}]*animation:board-light-sequence/);
+  assert.match(tvCss, /\.board\{[^}]*var\(--scene-tone\)/);
+  assert.match(tvCss, /\.board--puzzle \.tile\{[^}]*var\(--scene-tone\)/);
+  assert.match(gameClient, /function positionBoardLights\(\)/);
+  assert.match(gameClient, /TICK_MIN_INTERVAL_MS = 40/);
+  assert.match(gameClient, /requestAnimationFrame\(tickWheelFrame\)/);
+  assert.match(gameClient, /spinTransitionArmed = true/);
+  assert.match(gameClient, /element\.style\.transition = transition/);
+  assert.doesNotMatch(gameClient, /setInterval\(tickWheelMotion, 50\)/);
+  assert.doesNotMatch(gameClient, /querySelectorAll\('\.wheel'\)\.forEach\(element => \{ element\.style\.transform = 'rotate\(' \+ angle/);
+  assert.match(gameClient, /if \(role === 'tv'\) \{\s*wheelMotion\.start/);
+  assert.match(gameClient, /regiaBusyUntil/);
+  assert.match(gameClient, /command === 'spin' && role === 'tv'\) spinPending = true/);
+  assert.doesNotMatch(gameClient, /if \(command === 'spin'\) spinPending = true/);
+  assert.match(gameClient, /function startWheelFrameLoop\(\)\s*\{[^}]*\}/);
+  assert.match(tvCss, /\.tv-console--wheel-spinning \.wheel::before\{filter:none/);
+  assert.match(tvCss, /\.tv-console--wheel-spinning \.board-light\{animation:none/);
+  assert.match(tvCss, /\.tv-console--wheel-spinning \.wheel-wrap::after\{display:none\}/);
+  assert.match(gameClient, /wheelBusy\(\) \? '<p class="muted">La ruota sta girando…<\/p>' : wheelMarkup/);
+  assert.match(gameClient, /function positionBoardLights\(\)/);
+  assert.match(gameClient, /rotate\(' \+ angle\.toFixed\(2\) \+ 'deg\) translateY\(-' \+ radius \+ 'px\) rotate\(-90deg\)"/);
+  assert.doesNotMatch(gameClient, /function labelColor/);
+  assert.match(tvCss, /\.wheel-pointer-spring\{/);
+  assert.match(tvCss, /\.wheel-pointer-body\{/);
+  assert.match(tvCss, /\.wheel-label\{[^}]*#ffd60a|\.wheel-label\{[^}]*text-shadow:[^}]*#101b26/);
+  assert.match(gameClient, /wheelResultCard\(lastWheelResult, 'tv'\)/);
+  assert.match(tvCss, /\.wheel-result-hero\{position:absolute/);
+  assert.match(tvCss, /\.wheel-result-dock--flight-target\{visibility:hidden\}/);
+  assert.match(tvCss, /\.wheel-spin-overlay\{position:absolute;inset:0/);
+  assert.match(tvCss, /\.wheel-wrap--tv-fullscreen\{width:min\(82vmin,780px\)/);
+  assert.match(tvCss, /\.wheel-pointer--hit\{animation:/);
+  assert.match(tvCss, /\.tv-console::before\{[^}]*width:200vmax;height:200vmax;[^}]*repeating-conic-gradient/);
+  assert.doesNotMatch(tvCss, /\.tv-board-panel::before\{/);
+  assert.match(tvCss, /\.tv-console\{[^}]*overflow:hidden/);
+  assert.match(tvCss, /\.regia-primary-panel\{order:1\}[^}]*\.regia-keys-panel\{order:2\}[^}]*\.regia-stage-panel\{order:3\}/);
+  assert.match(tvCss, /\.layout>section,\.layout>\.right\{display:contents\}/);
   assert.match(gameClient, /Number\(board\.columns\)/);
+  assert.doesNotMatch(gameClient, /<span class="tv-round">/);
+  assert.doesNotMatch(gameClient, /<span>MONTEPREMI '\s*\+ formatPoints\(snapshot\.score\)/);
+  assert.match(gameClient, /class="panel regia-stage-panel"/);
+  assert.match(gameClient, /class="panel regia-keys-panel"/);
+  assert.match(gameClient, /wheelMarkup\(snapshot\.wheel, 'tv-fullscreen', false\)/);
+  assert.match(gameClient, /wheelPegs\(segments\.length, size\)/);
+  assert.match(gameClient, /Board\.lights\(\)/);
+  assert.match(gameClient, /function wheelPointer\(\)/);
+  assert.match(gameClient, /wheelResultCard\(lastWheelResult, 'tv'\)/);
+  assert.match(gameClient, /function flyWheelHero\(spinId\)/);
+  assert.match(gameClient, /data-action="reset-connections"/);
+  assert.match(gameClient, /fetch\('\/api\/session\/reset'/);
+  assert.match(gameClient, /button\('Azzera partita', 'reset-match', 'danger'\)/);
+  assert.match(gameClient, /AZZERARE L’INTERA PARTITA\?/);
+  assert.match(gameClient, /role !== audioOutputRole\(current\)/);
+  assert.match(gameClient, /class="panel audio-output-panel"/);
+  assert.match(gameClient, /function syncAudioTest\(snapshot\)/);
+  assert.match(gameClient, /button\('Prova audio ' \+ outputName, 'audio-test'/);
+  assert.doesNotMatch(gameClient, /data-action="enable-sfx"/);
+  assert.match(gameClient, /role !== audioOutputRole\(current\)/);
+  assert.match(gameClient, /wheelOverlay \? ' tv-console--wheel-spinning'/);
   assert.match(gameClient, /flipOrder\.get\(cell\.cellIndex\)[\s\S]*?\* 600/);
   for (const width of [1280, 1920]) {
     const boardWidth = width * .62;
     const tileWidth = Math.min(boardWidth * .0335, boardWidth * .9 / snapshot.board.columns);
     assert.ok(tileWidth * snapshot.board.columns <= boardWidth * .9);
   }
+});
+
+test('TV and regia receive the same compact spin motion only while a value is pending', () => {
+  const spinMotion = {id: 4, durationMs: 3400, fromAngle: 0, targetAngle: 1080};
+  const spinning = roundState(0, {spinMotion, pendingValue: 200, angle: 1080, sector: '200'});
+  assert.deepEqual(projectTvSnapshot(spinning).wheel.motion, spinMotion);
+  assert.deepEqual(projectRegiaSnapshot(spinning).wheel.motion, spinMotion);
+
+  const settled = projectTvSnapshot(Object.assign({}, spinning, {pendingValue: 0}));
+  assert.equal(settled.wheel.motion, null);
+});
+
+test('TV and regia receive the latest pending or resolved wheel result for the value dock', () => {
+  const result = {spinId: 7, value: 200, status: 'hit', letter: 'A', occurrences: 3, earned: 600, penalty: 0};
+  const state = roundState(0, {lastWheelResult: result, pendingValue: 0, score: 600});
+  assert.deepEqual(projectTvSnapshot(state).wheel.lastResult, result);
+  assert.deepEqual(projectRegiaSnapshot(state).wheel.lastResult, result);
+});
+
+test('TV and regia share the selected audio output, defaulting to TV', () => {
+  assert.equal(projectTvSnapshot(roundState(0)).audioOutput, 'tv');
+  assert.equal(projectRegiaSnapshot(roundState(0)).audioOutput, 'tv');
+  const regiaOutput = roundState(0, {audioOutput: 'regia'});
+  assert.equal(projectTvSnapshot(regiaOutput).audioOutput, 'regia');
+  assert.equal(projectRegiaSnapshot(regiaOutput).audioOutput, 'regia');
+  assert.equal(projectTvSnapshot(roundState(0, {audioTestId: 3})).audioTestId, 3);
+  assert.equal(projectRegiaSnapshot(roundState(0, {audioTestId: 3})).audioTestId, 3);
 });
