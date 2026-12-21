@@ -272,8 +272,6 @@ function createMatch(options = {}) {
       return;
     }
 
-    if (state.index === 11) throw stateError('Wonder 2 only accepts a full-solution attempt', 409);
-
     if (state.index === 12) {
       if (VOWELS.has(normalized) && state.letters.some(value => VOWELS.has(value))) {
         throw stateError('Only one vowel may be selected in Wonder 3', 409);
@@ -415,7 +413,28 @@ function createMatch(options = {}) {
       return;
     }
     if (WONDER_INDEXES.has(state.index)) {
-      state.message = 'Soluzione non corretta';
+      if (correct) {
+        // Soluzione corretta: +10 secondi
+        const currentTime = now();
+        if (state.deadline) {
+          state.deadline += 10000;
+        } else if (state.remaining) {
+          state.remaining += 10;
+        }
+        state.message = 'Soluzione corretta! +10 secondi';
+      } else {
+        // Soluzione errata: -1 secondo
+        const currentTime = now();
+        if (state.deadline > currentTime) {
+          state.deadline = Math.max(currentTime, state.deadline - 1000);
+        } else {
+          state.remaining = Math.max(0, state.remaining - 1);
+        }
+        if ((state.deadline && state.deadline <= currentTime) || (!state.deadline && !state.remaining)) {
+          triggerWonderTimeout(currentTime);
+        }
+        state.message = 'Soluzione non corretta! -1 secondo';
+      }
       return;
     }
     const result = Rules.resolveSolveAttempt({correct: false, score: state.score}, config);
@@ -631,12 +650,26 @@ function createMatch(options = {}) {
             state.deadline = 0;
             state.message = 'Meraviglia 1 pronta: Start avvia il timer';
           }
-          else if (state.index === 9) state.scene = 'congrats';
+          else if (state.index === 9) {
+            // Dopo la sigla, vai automaticamente alla Meraviglia 1
+            state.bonus = true;
+            state.score = 0;
+            state.roundStartScore = 0;
+            state.roundGains = 0;
+            beginRound(10);
+            state.remaining = config.finale.seconds * 1000;
+            state.wonderTimerInitialized = false;
+            state.wonderStageStarted = false;
+            state.deadline = 0;
+            state.message = 'Meraviglia 1 pronta: Start avvia il timer';
+          }
           else if (state.index === 10 || state.index === 11) {
             if (!state.solved) throw stateError('Risolvi la Meraviglia corrente prima di proseguire', 409);
             beginRound(state.index + 1);
           } else if (state.index === 12) {
-            throw stateError('La Meraviglia 3 termina con la soluzione o il timeout', 409);
+            // Dopo la Meraviglia 3, vai automaticamente alla scena video
+            state.scene = 'video';
+            state.message = 'Meraviglie completate! Video finale in arrivo...';
           } else beginRound(state.index + 1);
           break;
         case 'scene': {

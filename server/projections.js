@@ -166,19 +166,20 @@ function projectTvSnapshot(state, wheelConfig) {
       running: finalMode && Boolean(current.deadline),
       serverTime: Number.isFinite(current.serverTime) ? current.serverTime : Date.now()
     },
-    status: {
-      solved: solved,
-      eliminated: Boolean(current.eliminated),
-      tripleteExpired: Boolean(current.tripleteExpired),
-      penaltyRemaining: Number.isFinite(current.penaltyRemaining) ? Math.max(0, current.penaltyRemaining) : 0,
-      wonderStageStarted: Boolean(current.wonderStageStarted),
-      wonderLettersReady: Boolean(current.wonderLettersReady),
-      wonderFailed: Boolean(current.wonderFailed),
-      timeoutRevealRemaining: Number.isFinite(current.timeoutRevealRemaining) ? Math.max(0, current.timeoutRevealRemaining) : 0,
-      connected: true
-    }
-  };
-}
+      status: {
+        solved: solved,
+        eliminated: Boolean(current.eliminated),
+        trileteExpired: Boolean(current.tripleteExpired),
+        penaltyRemaining: Number.isFinite(current.penaltyRemaining) ? Math.max(0, current.penaltyRemaining) : 0,
+        wonderStageStarted: Boolean(current.wonderStageStarted),
+        wonderLettersReady: Boolean(current.wonderLettersReady),
+        wonderFailed: Boolean(current.wonderFailed),
+        timeoutRevealRemaining: Number.isFinite(current.timeoutRevealRemaining) ? Math.max(0, current.timeoutRevealRemaining) : 0,
+        connected: true
+      },
+      finalVideoAvailable: current.scene === 'video'
+    };
+  }
 
 function projectRegiaSnapshot(state, wheelConfig) {
   const current = state || {};
@@ -233,9 +234,10 @@ function projectRegiaSnapshot(state, wheelConfig) {
     timeoutRevealRemaining: Number.isFinite(current.timeoutRevealRemaining) ? Math.max(0, current.timeoutRevealRemaining) : 0,
     finalSolvedCorrect: Boolean(current.finalSolvedCorrect),
     penaltyUntil: Number.isFinite(current.penaltyUntil) ? current.penaltyUntil : 0,
-    media: current.media === 'playing' ? 'playing' : 'stopped',
-    message: typeof current.message === 'string' ? current.message : ''
-  };
-}
+      media: current.media === 'playing' ? 'playing' : 'stopped',
+      message: typeof current.message === 'string' ? current.message : '',
+      finalVideoAvailable: current.scene === 'video'
+    };
+  }
 
 module.exports = Object.freeze({projectRegiaSnapshot: projectRegiaSnapshot, projectTvSnapshot: projectTvSnapshot});

@@ -25,6 +25,7 @@ const STATIC_ASSETS = new Map([
   ['/video-placeholder.html', ['video-placeholder.html', 'text/html; charset=utf-8']],
   ['/tv-legacy.html', ['tv-legacy.html', 'text/html; charset=utf-8']],
   ['/wheel-rules.js', ['wheel-rules.js', 'text/javascript; charset=utf-8']],
+  ['/Video Project 2.mp4', ['Video Project 2.mp4', 'video/mp4']],
   ['/client/session-client.js', ['client/session-client.js', 'text/javascript; charset=utf-8']],
   ['/client/tv-remote.js', ['client/tv-remote.js', 'text/javascript; charset=utf-8']],
   ['/client/game-client.js', ['client/game-client.js', 'text/javascript; charset=utf-8']]
