@@ -1,0 +1,23 @@
+{
+  "0": "game-client.js",
+  "1": "tv-legacy.js",
+  "2": "createMatch",
+  "3": "server.js",
+  "4": "persistence.js",
+  "5": "wheel-rules.js",
+  "6": "videoData",
+  "7": "createSessionClient",
+  "8": "createSfx",
+  "9": "createWheelMotion",
+  "10": "sfx-audio.js",
+  "11": "projections.js",
+  "12": "server-http.test.cjs",
+  "13": "ref_node_assert",
+  "14": "match.js",
+  "15": "server-projections.test.cjs",
+  "16": "board-engine.js",
+  "17": "board-flips.test.cjs",
+  "18": "server-match.test.cjs",
+  "19": "boot.js",
+  "20": "diagnostic.js"
+}

@@ -18,16 +18,16 @@
     "semantic_hash": "63099b392fddb9e51e1d8a928e46fdd8"
   },
   "client/game-client.js": {
-    "mtime": 1797882815.7528007,
-    "seen": 1797886208.5928245,
-    "ast_hash": "45025162681b67b9a7054be628f2ed21",
-    "semantic_hash": "45025162681b67b9a7054be628f2ed21"
+    "mtime": 1797894045.8363848,
+    "seen": 1797894228.070905,
+    "ast_hash": "20a2d0890c5d93b0d2aed2d4bdff507c",
+    "semantic_hash": ""
   },
   "client/session-client.js": {
-    "mtime": 1797705599.063534,
-    "seen": 1797886208.5928261,
-    "ast_hash": "cbbe440474ee0e1dc85a16da52e9e4c2",
-    "semantic_hash": "cbbe440474ee0e1dc85a16da52e9e4c2"
+    "mtime": 1797894017.849236,
+    "seen": 1797894228.0709095,
+    "ast_hash": "0cce9cc7debd7d6ed76b42ba12a86db9",
+    "semantic_hash": ""
   },
   "client/sfx.js": {
     "mtime": 1797809666.9276752,
@@ -36,10 +36,10 @@
     "semantic_hash": "6d0dd84f2851f2da4e64dad29c0c7105"
   },
   "client/tv-legacy.js": {
-    "mtime": 1797882859.587888,
-    "seen": 1797886208.5928445,
-    "ast_hash": "4f717b739bdc488212691065202f3e7a",
-    "semantic_hash": "4f717b739bdc488212691065202f3e7a"
+    "mtime": 1797894078.956467,
+    "seen": 1797894228.0709164,
+    "ast_hash": "c24d90747a5751478864ae0883050906",
+    "semantic_hash": ""
   },
   "client/tv-remote.js": {
     "mtime": 1797705599.0645435,
@@ -60,10 +60,10 @@
     "semantic_hash": "d06b53242c9ee474f33e9e52dc8c7463"
   },
   "server.js": {
-    "mtime": 1797882183.9964838,
-    "seen": 1797886208.5928495,
-    "ast_hash": "5eac4901255229d5211209f646c6dad8",
-    "semantic_hash": "5eac4901255229d5211209f646c6dad8"
+    "mtime": 1797893993.95373,
+    "seen": 1797894228.0709286,
+    "ast_hash": "3ef54b8d4d142a802d23cb974ab62ceb",
+    "semantic_hash": ""
   },
   "server/game-data.js": {
     "mtime": 1797705599.0728881,
@@ -114,10 +114,10 @@
     "semantic_hash": "d66d92d84e0554f7dc44ec333910a231"
   },
   "tests/server-http.test.cjs": {
-    "mtime": 1797882636.6341007,
-    "seen": 1797886208.59286,
-    "ast_hash": "6755590feefce3fad89cc80191a71a8c",
-    "semantic_hash": "6755590feefce3fad89cc80191a71a8c"
+    "mtime": 1797893937.276198,
+    "seen": 1797894228.070955,
+    "ast_hash": "f8059331cda24b3dd5c16b376bb9707e",
+    "semantic_hash": ""
   },
   "tests/server-match.test.cjs": {
     "mtime": 1797882767.1052327,
@@ -138,10 +138,10 @@
     "semantic_hash": "f40d4e23041be0d7114f18cd3b27a4b5"
   },
   "tests/session-client.test.cjs": {
-    "mtime": 1797705599.0866272,
-    "seen": 1797886208.5928648,
-    "ast_hash": "6f470a3b2eea4e2affefa7765ea429bb",
-    "semantic_hash": "6f470a3b2eea4e2affefa7765ea429bb"
+    "mtime": 1797894174.4792533,
+    "seen": 1797894228.070968,
+    "ast_hash": "5c2bc7d60e859e179904e3392fd4442c",
+    "semantic_hash": ""
   },
   "tests/sfx-audio.test.cjs": {
     "mtime": 1797809666.9440072,
@@ -184,5 +184,65 @@
     "seen": 1797886208.592874,
     "ast_hash": "e78d2eeb383efba9f7a829a42b05958a",
     "semantic_hash": "e78d2eeb383efba9f7a829a42b05958a"
+  },
+  "AGENTS.md": {
+    "mtime": 1797886007.7812433,
+    "seen": 1797894228.0710065,
+    "ast_hash": "985c2e1d3d6b1b9d10b6521b4361a295",
+    "semantic_hash": ""
+  },
+  "README.md": {
+    "mtime": 1797892354.6927235,
+    "seen": 1797894228.0710094,
+    "ast_hash": "a580ffca7f48a4211dd4ab3157e2a8d3",
+    "semantic_hash": ""
+  },
+  "diagnostic.html": {
+    "mtime": 1797809666.9306996,
+    "seen": 1797894228.0710113,
+    "ast_hash": "39edd40c4e72fc1b848a9e918dc4249d",
+    "semantic_hash": ""
+  },
+  "docs/ROADMAP.md": {
+    "mtime": 1797892354.6937249,
+    "seen": 1797894228.071014,
+    "ast_hash": "c6ab625acf95066a27bd8dbca74c62dc",
+    "semantic_hash": ""
+  },
+  "docs/TV-REMOTE-WHEEL-DESIGN.md": {
+    "mtime": 1797705599.0689979,
+    "seen": 1797894228.0710158,
+    "ast_hash": "5a7805699aa70537e7e07dc25d6002c9",
+    "semantic_hash": ""
+  },
+  "index.html": {
+    "mtime": 1797890895.8427136,
+    "seen": 1797894228.0710177,
+    "ast_hash": "a6b1da0f14f1d18e7eee9ae192f74cc7",
+    "semantic_hash": ""
+  },
+  "tasks/plan.md": {
+    "mtime": 1797705599.080014,
+    "seen": 1797894228.0710201,
+    "ast_hash": "a4bc36ae9e4d8c785a2ea73c32709235",
+    "semantic_hash": ""
+  },
+  "tasks/todo.md": {
+    "mtime": 1797706513.9116354,
+    "seen": 1797894228.0710223,
+    "ast_hash": "03c89b4882ea95a31ad347106cba6de0",
+    "semantic_hash": ""
+  },
+  "tv-legacy.html": {
+    "mtime": 1797891103.496065,
+    "seen": 1797894228.071025,
+    "ast_hash": "ac375cecbe6ea1e2d448272bcabbccd2",
+    "semantic_hash": ""
+  },
+  "video-placeholder.html": {
+    "mtime": 1797877560.3888764,
+    "seen": 1797894228.0710273,
+    "ast_hash": "fbea6b92338d6d3fa9634ae4d58b6c37",
+    "semantic_hash": ""
   }
 }
