@@ -17,31 +17,28 @@ test('session identification uses same-origin credentials and returns the assign
 });
 
 for (const role of ['regia', 'tv']) {
-  test('unauthenticated ' + role + ' identification automatically claims that role once', async () => {
+  test('role identification opens ' + role + ' without an unauthenticated probe', async () => {
     const calls = [];
-    const claimUrl = role === 'regia' ? '/api/session/claim' : '/api/session/join-tv';
     const client = createSessionClient({
       fetchImpl: async (url, options) => {
         calls.push({url, options});
-        if (url === '/api/session') return {ok: false, status: 401, json: async () => ({error: 'Unauthenticated'})};
         return {ok: true, status: 200, json: async () => ({role: role})};
       }
     });
 
     assert.deepEqual(await client.identifyOrClaim(role), {role: role});
-    assert.deepEqual(calls.map(call => call.url), ['/api/session', claimUrl]);
-    assert.equal(calls.filter(call => call.url === claimUrl).length, 1);
-    assert.equal(calls[1].options.method, 'POST');
-    assert.deepEqual(JSON.parse(calls[1].options.body), {});
+    assert.deepEqual(calls.map(call => call.url), ['/api/session/open']);
+    assert.equal(calls[0].options.method, 'POST');
+    assert.deepEqual(JSON.parse(calls[0].options.body), {role: role});
     assert.ok(calls.every(call => call.options.credentials === 'same-origin'));
   });
 }
 
 test('automatic role claim preserves an actionable server conflict', async () => {
   const client = createSessionClient({
-    fetchImpl: async url => url === '/api/session'
-      ? {ok: false, status: 401, json: async () => ({})}
-      : {ok: false, status: 409, json: async () => ({error: 'TV già collegata'})}
+    fetchImpl: async url => url === '/api/session/open'
+      ? {ok: false, status: 409, json: async () => ({error: 'TV già collegata'})}
+      : {ok: false, status: 500, json: async () => ({error: 'Unexpected request'})}
   });
 
   await assert.rejects(client.identifyOrClaim('tv'), error => {
@@ -68,7 +65,7 @@ test('regia claim and TV join require no code', async () => {
   assert.ok(calls.every(call => call.options.credentials === 'same-origin'));
 });
 
-test('EventSource delivers role snapshots, connection status and can be closed', () => {
+test('EventSource delivers role snapshots, connection status and can be closed', async () => {
   class FakeEventSource {
     constructor(url) { this.url = url; FakeEventSource.last = this; this.listeners = {}; }
     addEventListener(name, callback) { this.listeners[name] = callback; }
@@ -83,10 +80,29 @@ test('EventSource delivers role snapshots, connection status and can be closed',
   source.onopen();
   source.listeners.snapshot({data: JSON.stringify({role: 'regia', score: 100})});
   source.onerror();
+  await new Promise(resolve => setImmediate(resolve));
   close();
   assert.deepEqual(statuses, [true, false]);
   assert.deepEqual(snapshots, [{role: 'regia', score: 100}]);
   assert.equal(source.closed, true);
+});
+
+test('session-reset SSE event invokes the reset callback only once', () => {
+  class FakeEventSource {
+    constructor(url) { this.url = url; FakeEventSource.last = this; this.listeners = {}; }
+    addEventListener(name, callback) { this.listeners[name] = callback; }
+    close() { this.closed = true; }
+  }
+  let resets = 0;
+  const client = createSessionClient({
+    EventSourceImpl: FakeEventSource,
+    fetchImpl: async () => ({ok: true, status: 200, json: async () => ({role: 'regia'})})
+  });
+  client.connect(() => {}, () => {}, () => { resets++; });
+  const source = FakeEventSource.last;
+  source.listeners['session-reset']({data: '{"reset":true}'});
+  source.listeners['session-reset']({data: '{"reset":true}'});
+  assert.equal(resets, 1);
 });
 
 test('browsers without EventSource use snapshot polling and can close it', async () => {
@@ -110,6 +126,23 @@ test('browsers without EventSource use snapshot polling and can close it', async
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.length, 2);
   close();
+});
+
+test('polling reset response invokes reset callback instead of continuing on a stale role', async () => {
+  let resets = 0;
+  let cleared = false;
+  let statusCalls = 0;
+  const client = createSessionClient({
+    EventSourceImpl: null,
+    setIntervalImpl: () => 23,
+    clearIntervalImpl: id => { assert.equal(id, 23); cleared = true; },
+    fetchImpl: async () => ({ok: false, status: 401, json: async () => ({error: 'Session authentication required'})})
+  });
+  client.connect(() => assert.fail('stale session must not deliver a snapshot'), () => { statusCalls++; }, () => { resets++; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(resets, 1);
+  assert.equal(statusCalls, 0);
+  assert.equal(cleared, true);
 });
 
 test('commands get unique idempotency keys and non-success responses become errors', async () => {

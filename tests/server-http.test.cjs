@@ -72,6 +72,59 @@ async function pairClients(baseUrl) {
   return {regiaCookie, tvCookie: cookieFrom(tvPair)};
 }
 
+function createSseEventReader(reader) {
+  let buffer = '';
+  const decoder = new TextDecoder();
+  return async function nextEvent() {
+    while (true) {
+      buffer = buffer.replace(/\r\n/g, '\n');
+      const boundary = buffer.indexOf('\n\n');
+      if (boundary >= 0) {
+        const block = buffer.slice(0, boundary).replace(/\r/g, '');
+        buffer = buffer.slice(boundary + 2);
+        let event = 'message';
+        const data = [];
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event:')) event = line.slice(6).trim();
+          else if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+        }
+        if (event === 'message' && !data.length) continue;
+        return {event, data: data.join('\n')};
+      }
+      const {value, done} = await reader.read();
+      if (done) return null;
+      buffer += decoder.decode(value, {stream: true});
+    }
+  };
+}
+
+test('session open identifies an existing browser or claims its requested role directly', async t => {
+  const app = await start();
+  t.after(() => closeServer(app.server));
+
+  const regia = await post(app.baseUrl, '/api/session/open', {role: 'regia'});
+  assert.equal(regia.status, 200);
+  assert.equal((await regia.json()).role, 'regia');
+  const regiaCookie = cookieFrom(regia);
+
+  const existing = await post(app.baseUrl, '/api/session/open', {role: 'tv'}, regiaCookie);
+  assert.equal(existing.status, 200);
+  assert.equal((await existing.json()).role, 'regia');
+
+  const tv = await post(app.baseUrl, '/api/session/open', {role: 'tv'});
+  assert.equal(tv.status, 200);
+  assert.equal((await tv.json()).role, 'tv');
+  assert.equal((await post(app.baseUrl, '/api/session/open', {role: 'tv'})).status, 409);
+  assert.equal((await post(app.baseUrl, '/api/session/open', {role: 'admin'})).status, 400);
+});
+
+async function reportAllVideoReady(baseUrl, cookie, revision) {
+  for (const slide of ['rapunzel', 'fuoco', 'disney']) {
+    const response = await post(baseUrl, '/api/commands', {command: 'video-ready', slide, revision, ready: true, commandId: 'ready-' + revision + '-' + slide}, cookie);
+    assert.equal(response.status, 200);
+  }
+}
+
 test('regia claims the local session and a separate browser joins as limited TV without codes', async t => {
   const app = await start();
   t.after(() => closeServer(app.server));
@@ -225,11 +278,33 @@ test('mutating API requests reject a foreign Origin', async t => {
   t.after(() => closeServer(app.server));
   const response = await post(app.baseUrl, '/api/session/claim', {}, null, 'http://attacker.invalid');
   assert.equal(response.status, 403);
+  assert.equal((await post(app.baseUrl, '/api/session/open', {role: 'regia'}, null, 'http://attacker.invalid')).status, 403);
+});
+
+test('session reset notifies every active SSE client before closing its stream', async t => {
+  const initialState = Object.assign(createInitialState(100000), {scene: 'board', score: 735});
+  const app = await start({commandHandler: null, initialState});
+  t.after(() => closeServer(app.server));
+  const clients = await pairClients(app.baseUrl);
+  const regiaResponse = await fetch(app.baseUrl + '/api/events', {headers: {cookie: clients.regiaCookie}});
+  const tvResponse = await fetch(app.baseUrl + '/api/events', {headers: {cookie: clients.tvCookie}});
+  const nextRegiaEvent = createSseEventReader(regiaResponse.body.getReader());
+  const nextTvEvent = createSseEventReader(tvResponse.body.getReader());
+  assert.equal((await nextRegiaEvent()).event, 'snapshot');
+  assert.equal((await nextTvEvent()).event, 'snapshot');
+
+  const reset = await post(app.baseUrl, '/api/session/reset', {confirm: true});
+  assert.equal(reset.status, 200);
+  assert.equal(JSON.parse((await nextRegiaEvent()).data).reset, true);
+  assert.equal(JSON.parse((await nextTvEvent()).data).reset, true);
+  assert.equal((await fetch(app.baseUrl + '/api/session', {headers: {cookie: clients.regiaCookie}})).status, 401);
+  assert.equal((await fetch(app.baseUrl + '/api/session', {headers: {cookie: clients.tvCookie}})).status, 401);
 });
 
 test('static serving is limited to public client assets and rejects traversal', async t => {
   const app = await start();
   t.after(() => closeServer(app.server));
+  assert.equal((await fetch(app.baseUrl + '/favicon.ico')).status, 204);
   const publicPaths = ['/index.html', '/board-engine.js', '/wheel-rules.js', '/client/session-client.js', '/client/board-flips.js', '/client/wheel-motion.js', '/client/tv-remote.js', '/client/game-client.js', '/diagnostic.html', '/diagnostic.js', '/tv-legacy.html', '/client/tv-legacy.js', '/client/boot.js', '/video-placeholder.html'];
   const publicSources = [];
   for (const route of publicPaths) {
@@ -245,7 +320,7 @@ test('static serving is limited to public client assets and rejects traversal', 
   assert.ok(boot.includes('./client/wheel-motion.js'));
   assert.ok(boot.includes('./client/tv-remote.js'));
   assert.ok(boot.includes('./client/game-client.js'));
-  assert.match(publicSources[publicPaths.indexOf('/video-placeholder.html')], /Video in arrivo/);
+  assert.match(publicSources[publicPaths.indexOf('/video-placeholder.html')], /Avanti o dal pannello Video/);
   assert.ok(!publicSources.some(source => source.includes(ROUNDS[0][2])));
   for (const forbidden of [
     '/server/game-data.js',
@@ -354,36 +429,73 @@ test('musical audio is authenticated, round-scoped and range-streamed', async t 
   assert.equal((await fetch(missing.baseUrl + '/api/musical-audio', {headers: {cookie: missingClients.tvCookie}})).status, 404);
 });
 
-test('final video is served only to the paired TV after the correct final solve', async t => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ruota-video-'));
-  const videoPath = path.join(directory, 'finale.mp4');
-  fs.writeFileSync(videoPath, Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]));
-  t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+test('three final videos are served only to the paired TV in the authoritative slide sequence', async t => {
   const initialState = Object.assign(createInitialState(100000), {
     index: 12,
     scene: 'video',
     bonus: true,
-    finalSolvedCorrect: true,
-    wonderTimerInitialized: true,
-    wonderStageStarted: true,
-    remaining: 30000
+    videoSlide: 'rapunzel',
+    videoRevision: 1,
+    videoSlideStartedAt: 100000,
+    videoTransitionStartedAt: 0
   });
-  const app = await start({commandHandler: null, initialState, finalVideoPath: videoPath, storageFile: false});
+  const app = await start({commandHandler: null, initialState, storageFile: false, now: () => 100000});
   t.after(() => closeServer(app.server));
   const clients = await pairClients(app.baseUrl);
 
-  const tvVideo = await fetch(app.baseUrl + '/api/final-video', {headers: {cookie: clients.tvCookie}});
-  assert.equal(tvVideo.status, 200);
-  assert.match(tvVideo.headers.get('content-type'), /video\/mp4/);
-  assert.equal((await tvVideo.arrayBuffer()).byteLength, 8);
+  const snapshot = await fetch(app.baseUrl + '/api/snapshot', {headers: {cookie: clients.tvCookie}}).then(response => response.json());
+  assert.equal(snapshot.video.slide, 'rapunzel');
+  assert.equal(snapshot.video.revision, 1);
+  assert.equal(snapshot.video.started, false);
+  assert.equal(snapshot.video.playing, false);
+  assert.deepEqual(snapshot.video.available, {rapunzel: true, fuoco: true, disney: true});
+  assert.equal(snapshot.video.timing.rapunzelDurationMs, 42333);
+  assert.equal(snapshot.video.timing.rapunzelFadeMs, 1500);
+  assert.equal(snapshot.video.timing.disneyStartDelayMs, 4000);
+  assert.equal(snapshot.video.timing.disneyFadeMs, 8000);
 
-  const regiaVideo = await fetch(app.baseUrl + '/api/final-video', {headers: {cookie: clients.regiaCookie}});
-  assert.equal(regiaVideo.status, 403);
+  const rapunzel = await fetch(app.baseUrl + '/api/video/rapunzel', {method: 'HEAD', headers: {cookie: clients.tvCookie}});
+  assert.equal(rapunzel.status, 200);
+  assert.match(rapunzel.headers.get('content-type'), /video\/mp4/);
+  assert.equal(Number(rapunzel.headers.get('content-length')), fs.statSync(path.join(__dirname, '..', 'Video', 'Rapunzel.mp4')).size);
+  assert.equal((await fetch(app.baseUrl + '/api/video/fuoco', {method: 'HEAD', headers: {cookie: clients.tvCookie}})).status, 200);
+  assert.equal((await fetch(app.baseUrl + '/api/video/disney', {method: 'HEAD', headers: {cookie: clients.tvCookie}})).status, 200);
 
-  const blockedState = Object.assign(createInitialState(100000), {index: 12, scene: 'board', bonus: true, wonderTimerInitialized: true, wonderStageStarted: true, remaining: 30000});
-  const blocked = await start({commandHandler: null, initialState: blockedState, finalVideoPath: videoPath, storageFile: false});
-  t.after(() => closeServer(blocked.server));
-  const blockedClients = await pairClients(blocked.baseUrl);
-  const blockedVideo = await fetch(blocked.baseUrl + '/api/final-video', {headers: {cookie: blockedClients.tvCookie}});
-  assert.equal(blockedVideo.status, 403);
+  await reportAllVideoReady(app.baseUrl, clients.tvCookie, 1);
+  const fuocoCommand = await post(app.baseUrl, '/api/commands', {command: 'video-slide', slide: 'fuoco', commandId: 'video-fuoco-1'}, clients.regiaCookie);
+  assert.equal(fuocoCommand.status, 200);
+  assert.equal((await fetch(app.baseUrl + '/api/video/fuoco', {method: 'HEAD', headers: {cookie: clients.tvCookie}})).status, 200);
+  assert.equal((await fetch(app.baseUrl + '/api/video/rapunzel', {method: 'HEAD', headers: {cookie: clients.tvCookie}})).status, 200);
+
+  await reportAllVideoReady(app.baseUrl, clients.tvCookie, 2);
+  const disneyCommand = await post(app.baseUrl, '/api/commands', {command: 'video-slide', slide: 'disney', commandId: 'video-disney-1'}, clients.regiaCookie);
+  assert.equal(disneyCommand.status, 200);
+  assert.equal((await fetch(app.baseUrl + '/api/video/disney', {method: 'HEAD', headers: {cookie: clients.tvCookie}})).status, 200);
+  assert.equal((await fetch(app.baseUrl + '/api/video/fuoco', {method: 'HEAD', headers: {cookie: clients.tvCookie}})).status, 200);
+  assert.equal((await fetch(app.baseUrl + '/api/video/disney', {method: 'HEAD', headers: {cookie: clients.regiaCookie}})).status, 403);
+  assert.equal((await post(app.baseUrl, '/api/commands', {command: 'video-slide', slide: 'fuoco', commandId: 'video-tv-1'}, clients.tvCookie)).status, 403);
+  assert.equal((await post(app.baseUrl, '/api/commands', {command: 'video-pause', commandId: 'video-pause-1'}, clients.regiaCookie)).status, 200);
+  const pausedSnapshot = await fetch(app.baseUrl + '/api/snapshot', {headers: {cookie: clients.regiaCookie}}).then(response => response.json());
+  assert.equal(pausedSnapshot.video.playing, false);
+  assert.equal((await post(app.baseUrl, '/api/commands', {command: 'video-pause', commandId: 'video-pause-tv-1'}, clients.tvCookie)).status, 403);
+  assert.equal((await post(app.baseUrl, '/api/commands', {command: 'video-play', commandId: 'video-play-1'}, clients.regiaCookie)).status, 200);
+  assert.equal((await fetch(app.baseUrl + '/Video/Rapunzel.mp4')).status, 404);
+});
+
+test('missing video files are reported in the snapshot and return 404 without static exposure', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ruota-video-'));
+  t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+  const videoPaths = {
+    rapunzel: path.join(directory, 'Rapunzel.mp4'),
+    fuoco: path.join(directory, 'Fuoco.mp4'),
+    disney: path.join(directory, 'Disneyland.mp4')
+  };
+  const initialState = Object.assign(createInitialState(100000), {index: 12, scene: 'video', bonus: true, videoSlide: 'rapunzel', videoRevision: 1, videoSlideStartedAt: 100000});
+  const app = await start({commandHandler: null, initialState, storageFile: false, now: () => 100000, videoPaths});
+  t.after(() => closeServer(app.server));
+  const clients = await pairClients(app.baseUrl);
+  const snapshot = await fetch(app.baseUrl + '/api/snapshot', {headers: {cookie: clients.tvCookie}}).then(response => response.json());
+  assert.deepEqual(snapshot.video.available, {rapunzel: false, fuoco: false, disney: false});
+  assert.equal((await fetch(app.baseUrl + '/api/video/rapunzel', {method: 'HEAD', headers: {cookie: clients.tvCookie}})).status, 404);
+  assert.equal((await fetch(app.baseUrl + '/Video/Rapunzel.mp4')).status, 404);
 });

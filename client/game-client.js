@@ -60,6 +60,16 @@
   let wheelFrameScheduled = false;
   let lastWheelSectorIndex = -1;
   let spinTransitionArmed = false;
+  let videoControllerKey = '';
+  let videoTransportRevision = -1;
+  let videoControllerContainer = null;
+  let videoSnapshot = null;
+  let videoClockOffset = 0;
+  let videoFrame = 0;
+  let videoLayers = {};
+  let videoLayerStarts = {};
+  let videoReadyReported = {};
+  let videoPlayBlocked = {};
 
   function escapeHtml(value) {
     return String(value).replace(/[&<>"']/g, char => ({
@@ -96,7 +106,7 @@
   }
 
   function unlockLocalAudio() {
-    if (!sfx || (state && role !== audioOutputRole(state))) return;
+    if (!sfx || !role || !state || role !== audioOutputRole(state)) return;
     sfx.unlock(true).then(ready => {
       reportAudioStatus(ready);
       if (state) render();
@@ -200,6 +210,7 @@
     client.close();
     wheelMotion.cancel();
     spinPending = false;
+    stopVideoSequence();
     stopSharedAudio();
     lastAudioTestId = null;
   }
@@ -329,6 +340,7 @@
     delete value.remaining;
     delete value.penaltyRemaining;
     if (value.timer) { delete value.timer.remaining; delete value.timer.serverTime; }
+    if (value.video) delete value.video.serverTime;
     if (value.status) delete value.status.penaltyRemaining;
     value.timerActive = timerActive;
     value.penaltyActive = penaltyRemaining(snapshot) > 0;
@@ -555,10 +567,6 @@
     if (scene === 'credits') return '<h1>SIGLA</h1><div class="credits-lines"><span>TITOLI DI CODA</span><span>Una puntata speciale per Ornella</span><span>Grazie a chi ha condiviso questo traguardo</span><span>La Ruota delle Meraviglie sta per iniziare…</span></div>';
     if (scene === 'bonus') return '<h1>LA RUOTA DELLE MERAVIGLIE</h1><h2>LA RICETTA DEI SOGNI</h2>';
     if (scene === 'reveal') return '<h2>IL TUO SOGNO TI ASPETTA</h2><h1>' + escapeHtml(revealText || '') + '</h1><h2>PREPARATI A PARTIRE!</h2>';
-    if (scene === 'video') {
-      if (snapshot && snapshot.finalVideoAvailable) return '<video class="final-video" src="/api/final-video" controls autoplay playsinline></video><h1>' + escapeHtml(revealText || '') + '</h1>';
-      return '';
-    }
     if (scene === 'neutral') return '';
     return '';
   }
@@ -602,12 +610,326 @@
     return '<div class="wheel-result-hero" data-wheel-result-hero><span>È USCITO</span><strong>' + formatPoints(result.value) + '</strong><small>PUNTI</small></div>';
   }
 
+  function videoSequenceKey(snapshot) {
+    return snapshot && snapshot.scene === 'video' && snapshot.video ? 'video:' + snapshot.video.revision : '';
+  }
+
+  function videoNow() {
+    const data = videoData();
+    if (data.playing === false && data.pausedAt) return data.pausedAt;
+    return Date.now() + videoClockOffset;
+  }
+
+  function videoData() {
+    return videoSnapshot && videoSnapshot.video ? videoSnapshot.video : {};
+  }
+
+  function videoLayerWanted(slide) {
+    const data = videoData();
+    const timing = data.timing || {};
+    const now = videoNow();
+    if (slide === 'rapunzel') return data.slide === 'rapunzel';
+    if (slide === 'fuoco') return data.slide === 'fuoco' || Boolean(data.slide === 'disney' && data.transitionStartedAt && now - data.transitionStartedAt < (timing.disneyFadeMs || 8000));
+    if (slide === 'disney') return data.slide === 'disney' && now >= data.slideStartedAt;
+    return false;
+  }
+
+  function removeVideoLayer(slide) {
+    const video = videoLayers[slide];
+    if (video) {
+      video.pause();
+      video.remove();
+    }
+    delete videoLayers[slide];
+    delete videoLayerStarts[slide];
+  }
+
+  function alignVideoLayer(slide, force) {
+    const video = videoLayers[slide];
+    if (!video || video.readyState < 1 || !Number.isFinite(video.duration) || video.duration <= 0) return;
+    prepareVideoLayer(slide);
+    const data = videoData();
+    const startedAt = videoLayerStarts[slide] || data.slideStartedAt || videoNow();
+    const elapsed = Math.max(0, (videoNow() - startedAt) / 1000);
+    const target = slide === 'fuoco' ? elapsed % video.duration : Math.min(elapsed, Math.max(0, video.duration - 0.05));
+    if (force || Math.abs(video.currentTime - target) > 1.25) {
+      try { video.currentTime = target; } catch {}
+    }
+  }
+
+  function playVideoLayer(slide) {
+    const video = videoLayers[slide];
+    if (!video) return;
+    const data = videoData();
+    if (data.started === false) {
+      video.pause();
+      return;
+    }
+    if (data.playing === false) {
+      video.pause();
+      return;
+    }
+    if (data.available && data.available[slide] === false) {
+      video.pause();
+      return;
+    }
+    if (!videoLayerWanted(slide)) {
+      video.pause();
+      return;
+    }
+    if (video.readyState < 3 || (video.ended && slide !== 'fuoco') || !video.paused) return;
+    const key = data.revision + ':' + data.transportRevision + ':' + slide;
+    if (videoPlayBlocked[key]) return;
+    videoPlayBlocked[key] = true;
+    try {
+      const playback = video.play();
+      if (playback && typeof playback.then === 'function') playback.then(() => {
+        delete videoPlayBlocked[key];
+      }, () => {});
+      else delete videoPlayBlocked[key];
+    } catch {}
+  }
+
+  function reportVideoReady(slide) {
+    const video = videoLayers[slide];
+    const data = videoData();
+    if (!video || video.readyState < 3 || !data.revision) return;
+    const key = data.revision + ':' + slide;
+    if (videoReadyReported[key]) return;
+    videoReadyReported[key] = true;
+    client.command('video-ready', {slide, revision: data.revision, ready: true}).catch(() => {
+      delete videoReadyReported[key];
+    });
+  }
+
+  function prepareVideoLayer(slide) {
+    if (videoLayerStarts[slide]) return;
+    const data = videoData();
+    const serverStart = Number(data.starts && data.starts[slide]);
+    videoLayerStarts[slide] = Number.isFinite(serverStart) && serverStart > 0 ? serverStart : slide === 'fuoco' && data.slide === 'disney' ? data.transitionStartedAt : data.slideStartedAt;
+  }
+
+  function ensureVideoLayer(slide) {
+    if (videoLayers[slide] || !videoControllerContainer) return;
+    const data = videoData();
+    if (data.available && data.available[slide] === false) return;
+    const stages = videoControllerContainer.querySelector('#video-stages');
+    if (!stages) return;
+    const video = document.createElement('video');
+    video.className = 'video-layer video-layer--' + slide;
+    video.dataset.slide = slide;
+    video.src = '/api/video/' + slide;
+    video.preload = 'auto';
+    video.autoplay = false;
+    video.loop = slide === 'fuoco';
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.setAttribute('aria-label', slide === 'disney' ? 'Disney' : slide === 'fuoco' ? 'Fuoco' : 'Rapunzel');
+    videoLayerStarts[slide] = slide === 'fuoco' && data.slide === 'disney' ? data.transitionStartedAt : slide === data.slide ? data.slideStartedAt : 0;
+    video.addEventListener('canplay', () => reportVideoReady(slide));
+    video.addEventListener('canplaythrough', () => reportVideoReady(slide));
+    video.addEventListener('loadedmetadata', () => {
+      if (videoLayerWanted(slide)) {
+        prepareVideoLayer(slide);
+        alignVideoLayer(slide, true);
+        playVideoLayer(slide);
+      }
+      reportVideoReady(slide);
+    });
+    video.addEventListener('error', () => {});
+    videoLayers[slide] = video;
+    stages.appendChild(video);
+    video.load();
+    reportVideoReady(slide);
+    if (videoLayerWanted(slide)) {
+      prepareVideoLayer(slide);
+      alignVideoLayer(slide, true);
+      playVideoLayer(slide);
+    }
+  }
+
+  function resetVideoPlaybackForRevision(preserveOutgoingFuoco) {
+    const data = videoData();
+    Object.keys(videoLayers).forEach(slide => {
+      const video = videoLayers[slide];
+      video.style.opacity = '0';
+      if (slide === 'fuoco' && data.slide === 'disney') {
+        videoLayerStarts.fuoco = videoLayerStarts.fuoco || data.transitionStartedAt;
+        video.style.opacity = '1';
+        playVideoLayer(slide);
+        return;
+      }
+      video.pause();
+      if (slide === data.slide) {
+        videoLayerStarts[slide] = data.slideStartedAt;
+        if (slide !== 'disney') {
+          alignVideoLayer(slide, true);
+        }
+      } else {
+        videoLayerStarts[slide] = 0;
+        if (slide === 'disney') {
+          try { video.currentTime = 0; } catch {}
+        }
+      }
+    });
+    ['rapunzel', 'fuoco', 'disney'].forEach(slide => {
+      if (!videoLayerWanted(slide)) return;
+      prepareVideoLayer(slide);
+      if (preserveOutgoingFuoco && slide === 'fuoco' && data.slide === 'disney' && data.transitionStartedAt) {
+        playVideoLayer(slide);
+        return;
+      }
+      alignVideoLayer(slide, false);
+      playVideoLayer(slide);
+    });
+  }
+
+  function syncVideoLayerStarts() {
+    const data = videoData();
+    if (!data.starts) return;
+    for (const slide of ['rapunzel', 'fuoco', 'disney']) {
+      const start = Number(data.starts[slide]);
+      if (Number.isFinite(start) && start > 0) videoLayerStarts[slide] = start;
+    }
+  }
+
+  function resetVideoTransport() {
+    const data = videoData();
+    Object.keys(videoLayers).forEach(slide => {
+      const video = videoLayers[slide];
+      if (videoLayerWanted(slide)) {
+        prepareVideoLayer(slide);
+        if (slide === 'fuoco' && data.slide === 'disney' && data.transitionStartedAt) {
+          playVideoLayer(slide);
+          return;
+        }
+        alignVideoLayer(slide, true);
+        playVideoLayer(slide);
+      } else if (!video.paused) video.pause();
+    });
+    updateVideoVisibility();
+  }
+
+  function updateVideoVisibility() {
+    if (!videoControllerContainer) return;
+    const started = videoData().started === true;
+    const stages = videoControllerContainer.querySelector('#video-stages');
+    if (stages) stages.style.visibility = started ? 'visible' : 'hidden';
+  }
+
+  function videoTick() {
+    videoFrame = 0;
+    if (!videoSnapshot || !videoControllerContainer || !document.contains(videoControllerContainer)) {
+      stopVideoSequence();
+      return;
+    }
+    const data = videoData();
+    const timing = data.timing || {};
+    const now = videoNow();
+    ['rapunzel', 'fuoco', 'disney'].forEach(slide => {
+      ensureVideoLayer(slide);
+      reportVideoReady(slide);
+    });
+    if (data.started === false) {
+      Object.keys(videoLayers).forEach(slide => {
+        const video = videoLayers[slide];
+        if (!video.paused) video.pause();
+        video.style.opacity = '0';
+      });
+      updateVideoVisibility();
+      videoFrame = requestAnimationFrame(videoTick);
+      return;
+    }
+    const rapunzel = videoLayers.rapunzel;
+    if (rapunzel) {
+      if (!videoLayerWanted('rapunzel')) rapunzel.style.opacity = '0';
+      else {
+        const startedAt = videoLayerStarts.rapunzel || data.slideStartedAt || now;
+        const elapsed = Math.max(0, now - startedAt);
+        rapunzel.style.opacity = String(reducedMotion ? 1 : Math.min(1, elapsed / (timing.rapunzelFadeMs || 1500)));
+      }
+    }
+    const fuoco = videoLayers.fuoco;
+    if (fuoco) {
+      if (data.slide === 'disney' && data.transitionStartedAt) {
+        const elapsed = Math.max(0, now - data.transitionStartedAt);
+        const fade = timing.disneyFadeMs || 8000;
+        fuoco.style.opacity = String(reducedMotion ? (elapsed >= fade ? 0 : 1) : Math.max(0, 1 - elapsed / fade));
+      } else fuoco.style.opacity = data.slide === 'fuoco' ? '1' : '0';
+    }
+    const disney = videoLayers.disney;
+    if (disney) disney.style.opacity = videoLayerWanted('disney') ? '1' : '0';
+    Object.keys(videoLayers).forEach(slide => {
+      const video = videoLayers[slide];
+      if (!videoLayerWanted(slide) || (data.available && data.available[slide] === false)) {
+        if (!video.paused) video.pause();
+        video.style.opacity = '0';
+        return;
+      }
+      prepareVideoLayer(slide);
+      playVideoLayer(slide);
+    });
+    updateVideoVisibility();
+    videoFrame = requestAnimationFrame(videoTick);
+  }
+
+  function stopVideoSequence() {
+    if (videoFrame) cancelAnimationFrame(videoFrame);
+    videoFrame = 0;
+    Object.keys(videoLayers).forEach(removeVideoLayer);
+    videoLayers = {};
+    videoLayerStarts = {};
+    videoReadyReported = {};
+    videoPlayBlocked = {};
+    videoControllerKey = '';
+    videoTransportRevision = -1;
+    videoControllerContainer = null;
+    videoSnapshot = null;
+  }
+
+  function syncVideoSequence(snapshot) {
+    if (role !== 'tv' || !snapshot || snapshot.scene !== 'video' || !snapshot.video) {
+      stopVideoSequence();
+      return;
+    }
+    const container = document.getElementById('video-sequence');
+    if (!container) {
+      stopVideoSequence();
+      return;
+    }
+    const key = videoSequenceKey(snapshot);
+    const containerChanged = container !== videoControllerContainer;
+    const revisionChanged = key !== videoControllerKey;
+    const transportChanged = Number(snapshot.video.transportRevision) !== videoTransportRevision;
+    if (containerChanged) {
+      stopVideoSequence();
+      videoControllerKey = key;
+      videoControllerContainer = container;
+    } else if (revisionChanged) videoControllerKey = key;
+    videoSnapshot = snapshot;
+    videoTransportRevision = Number(snapshot.video.transportRevision);
+    videoClockOffset = Number(snapshot.video.serverTime) - Date.now();
+    syncVideoLayerStarts();
+    ['rapunzel', 'fuoco', 'disney'].forEach(ensureVideoLayer);
+    if (containerChanged || revisionChanged) resetVideoPlaybackForRevision(!containerChanged);
+    else if (transportChanged) resetVideoTransport();
+    updateVideoVisibility();
+    if (!videoFrame) videoFrame = requestAnimationFrame(videoTick);
+  }
+
+  function videoPlayerMarkup(snapshot) {
+    const reveal = snapshot.revealText ? '<h1 class="video-reveal-title">' + escapeHtml(snapshot.revealText) + '</h1>' : '';
+    return '<div class="video-sequence" id="video-sequence"><div class="video-stages" id="video-stages"></div></div>' + reveal;
+  }
+
   function stage(snapshot, view) {
     const scene = snapshot.scene || 'board';
     const key = scene + ':' + snapshot.index + ':' + view;
     const entering = key !== lastRenderedScene;
     lastRenderedScene = key;
-    let content = sceneLabel(scene, snapshot.revealText, snapshot);
+    let content = scene === 'video'
+      ? view === 'tv' ? videoPlayerMarkup(snapshot) : '<div class="video-placeholder"><h2>Video finale sulla TV</h2><p>Controlla Rapunzel, Fuoco e Disney dal pannello Video.</p></div>' + (snapshot.revealText ? '<h1>' + escapeHtml(snapshot.revealText) + '</h1>' : '')
+      : sceneLabel(scene, snapshot.revealText, snapshot);
     if (scene === 'board') {
       const timerText = isFinal(snapshot) ? ' · <span class="time">' + formatTime(remaining()) + '</span>' : '';
       const feedback = view === 'tv' && snapshot.feedback ? ' · <span class="tv-feedback">' + escapeHtml(snapshot.feedback) + '</span>' : '';
@@ -934,6 +1256,7 @@
     prepareFlips(snapshot);
     if (snapshot.scene !== 'board') {
       app.innerHTML = stage(snapshot, 'tv');
+      if (snapshot.scene === 'video') syncVideoSequence(snapshot);
       return;
     }
     const finalMode = Boolean(snapshot.finalMode || isFinal(snapshot));
@@ -989,6 +1312,24 @@
   }
 
   function controlPanel(snapshot) {
+    if (snapshot.scene === 'video') {
+      const video = snapshot.video || {};
+      const slide = video.slide || 'rapunzel';
+      const labels = {rapunzel: 'Rapunzel', fuoco: 'Fuoco in loop', disney: video.transitionStartedAt ? 'Dissolvenza Fuoco → Disney' : 'Disney'};
+      const missing = video.available ? Object.keys(video.available).filter(key => !video.available[key]) : [];
+      const ready = video.ready || {};
+      const playing = video.playing !== false;
+      const pending = ['rapunzel', 'fuoco', 'disney'].filter(key => !ready[key]);
+      return '<div class="panel regia-primary-panel video-control-panel"><h3>VIDEO FINALE</h3><p>Slide: <strong>' + escapeHtml(labels[slide] || slide) + '</strong> · ' + (playing ? 'In riproduzione' : 'In pausa') + '</p>' +
+        (missing.length ? '<p class="status">File mancanti: ' + escapeHtml(missing.join(', ')) + '</p>' : '') +
+        (pending.length ? '<p class="status">Preload TV in corso: ' + escapeHtml(pending.join(', ')) + '</p>' : '') +
+        '<div class="actions video-transport-actions">' + button(playing ? 'Pausa' : 'Play', playing ? 'video-pause' : 'video-play', 'gold', !connected) +
+        button('−5s', 'video-seek:-5000', '', !connected) + button('Ricomincia', 'video-restart', '', !connected) + button('+5s', 'video-seek:5000', '', !connected) + '</div>' +
+        '<div class="actions">' + button('Rapunzel', 'video-slide:rapunzel', slide === 'rapunzel' ? 'active' : '', !connected || !ready.rapunzel) +
+        button('Fuoco', 'video-slide:fuoco', slide === 'fuoco' ? 'active' : '', !connected || !ready.fuoco) +
+        button('Disney', 'video-slide:disney', 'gold', !connected || slide !== 'fuoco' || !ready.fuoco || !ready.disney) +
+        button('Torna al gioco', 'video-close', '', !connected) + '</div></div>';
+    }
     if (snapshot.scene === 'credits') {
       return '<div class="panel regia-primary-panel"><h3>RUOTA DELLE MERAVIGLIE</h3><p class="muted">Premi Avanti per aprire Meraviglia 1. Il montepremi viene azzerato, ma il timer resta fermo finché non premi Start.</p></div>';
     }
@@ -1040,8 +1381,10 @@
       button('Sigla', 'scene:credits', snapshot.scene === 'credits' ? 'active' : '') +
       button('Meraviglia 1', 'select:10', snapshot.index === 10 && snapshot.scene === 'board' ? 'active' : '') +
       button('Meraviglia 2', 'select:11', snapshot.index === 11 && snapshot.scene === 'board' ? 'active' : '') +
-      button('Meraviglia 3', 'select:12', snapshot.index === 12 && snapshot.scene === 'board' ? 'active' : '');
+      button('Meraviglia 3', 'select:12', snapshot.index === 12 && snapshot.scene === 'board' ? 'active' : '') +
+      button('Video', 'video-open', snapshot.scene === 'video' ? 'active' : '', !connected || (snapshot.index !== 12 && snapshot.scene !== 'video'));
     const roundButtons = regularButtons + finalButtons;
+    const nextButton = snapshot.scene === 'video' ? '' : button('Avanti', 'next', 'gold', !connected);
     const pairPanel = '<details class="regia-connection-details"' + detailsOpen + '><summary>CONNESSIONE E DIAGNOSTICA TV</summary><div class="panel"><h3>TELEVISORE</h3><p class="muted">Apri nel browser della TV: <code>' + escapeHtml(location.origin + '/#tv') + '</code></p>' +
       '<p class="muted">Nessun codice: apri lo stesso indirizzo sulla TV e scegli Schermo TV. Il ruolo viene assegnato automaticamente.</p>' +
       '<p class="muted">Stato: <span class="connection-state ' + (connected ? 'online' : 'offline') + '">' + (connected ? 'connessa' : 'riconnessione') + '</span></p></div></details>';
@@ -1061,8 +1404,8 @@
       '<section><div class="panel regia-stage-panel">' + stage(snapshot, 'regia') + '</div><div class="panel regia-keys-panel"><h3>TASTIERA / LETTERE</h3>' + mobileSpin + '<p class="keyhelp">' + escapeHtml(help) + '</p><div class="keys">' +
       [...ALPHABET].map(letter => button(letter, 'letter:' + letter, snapshot.letters.includes(letter) ? 'used' : 'key-' + ('AEIOU'.includes(letter) ? 'vowel' : 'consonant'), inputDisabled || triplete || snapshot.index === 11)).join('') +
       '</div><p class="muted">SOLUZIONE RISERVATA · SOLO REGIA</p><p class="solution-text">' + escapeHtml(snapshot.round.phrase) + '</p><p class="status" role="status">' + escapeHtml(localMessage || formatRemoteStatus(snapshot)) + '</p>' +
-      '<div class="toolbar">' + button('Annulla', 'undo', '', !connected) + button('Reset', 'reset', '', !connected) + button('Prova soluzione', 'attempt-solve', '', inputDisabled) +
-      button('Rivela', 'reveal', 'gold', !connected || snapshot.solved) + button('Avanti', 'next', 'gold', !connected) + '</div></div></section>' +
+      '<div class="toolbar">' + button('Annulla', 'undo', '', !connected) + button('Reset', 'reset', '', !connected) + button('Prova soluzione', 'attempt-solve', '', !connected) +
+      button('Rivela', 'reveal', 'gold', !connected || snapshot.solved) + nextButton + '</div></div></section>' +
       '<aside class="right">' + controlPanel(snapshot) + audioRoutePanel + '<details class="regia-wheel-details"' + detailsOpen + '><summary>RUOTA E PUNTEGGIO</summary>' + regiaWheel(snapshot) + '</details>' + pairPanel + mediaPanel(snapshot) +
       '</aside></main>';
   }
@@ -1074,6 +1417,7 @@
 
   function render() {
     const route = currentRoute();
+    if (route !== 'tv' || role !== 'tv' || !state || state.scene !== 'video') stopVideoSequence();
     if (route === 'home') { renderHome(); return; }
     if (!sessionChecked || role !== route) {
       if (sessionChecked && !role && pairingMessage.startsWith('Questo browser è collegato')) roleMismatchPage();
@@ -1174,6 +1518,8 @@
       const previous = semanticKey(state);
       const previousWheel = state && state.wheel;
       const previousSnapshot = state;
+      const previousVideoKey = videoSequenceKey(previousSnapshot);
+      const nextVideoKey = videoSequenceKey(snapshot);
       state = snapshot;
       syncAudioTest(snapshot);
       syncWheelMotion(previousWheel, snapshot.wheel);
@@ -1184,13 +1530,32 @@
       lastSnapshotAt = Date.now();
       connected = true;
       localMessage = '';
+      if (role === 'tv' && nextVideoKey && previousVideoKey && document.getElementById('video-sequence')) {
+        syncVideoSequence(snapshot);
+        updateClocks();
+        updateConnectionBadge();
+        return;
+      }
       if (previous !== semanticKey(state)) render();
       else { updateClocks(); updateConnectionBadge(); }
+      if (nextVideoKey) syncVideoSequence(snapshot);
     }, function (online, message) {
       connected = online;
       pairingMessage = message;
       if (!state) render();
       else updateConnectionBadge();
+    }, function () {
+      closeConnection();
+      sessionChecked = false;
+      mode = null;
+      role = '';
+      state = null;
+      connected = false;
+      pairingMessage = '';
+      localMessage = '';
+      mobileRoundsOpen = false;
+      if (currentRoute() !== 'home') location.replace('/');
+      else renderHome();
     });
     render();
   }
@@ -1262,6 +1627,13 @@
     }
     if (action.startsWith('select:')) { mobileRoundsOpen = false; sendCommand('select-round', {index: Number(action.split(':')[1])}); return; }
     if (action.startsWith('letter:')) { sendCommand('letter', {letter: action.split(':')[1]}); return; }
+    if (action === 'video-play') { sendCommand('video-play'); return; }
+    if (action === 'video-pause') { sendCommand('video-pause'); return; }
+    if (action === 'video-restart') { sendCommand('video-restart'); return; }
+    if (action.startsWith('video-seek:')) { sendCommand('video-seek', {deltaMs: Number(action.slice(11))}); return; }
+    if (action === 'video-open') { sendCommand('video-open'); return; }
+    if (action === 'video-close') { sendCommand('video-close'); return; }
+    if (action.startsWith('video-slide:')) { sendCommand('video-slide', {slide: action.slice(12)}); return; }
     if (action.startsWith('scene:')) { sendCommand('scene', {scene: action.slice(6)}); return; }
     if (action === 'audio-play') {
       if (role === 'regia') sendCommand('audio-play');

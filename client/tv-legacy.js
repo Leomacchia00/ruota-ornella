@@ -4,6 +4,7 @@
   var app = document.getElementById('app');
   var snapshot = null;
   var connected = false;
+  var sessionOpened = false;
   var spinPending = false;
   var pollTimer = null;
   var motionTimer = null;
@@ -23,6 +24,16 @@
   var previousStage = false;
   var flipCells = {};
   var olaTimer = null;
+  var videoControllerKey = '';
+  var videoTransportRevision = -1;
+  var videoControllerContainer = null;
+  var videoSnapshot = null;
+  var videoClockOffset = 0;
+  var videoFrame = 0;
+  var videoLayers = {};
+  var videoLayerStarts = {};
+  var videoReadyReported = {};
+  var videoPlayBlocked = {};
 
   function escapeHtml(value) {
     return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, function (char) {
@@ -134,6 +145,7 @@
   }
 
   function showError(message) {
+    stopLegacyVideo();
     stopLegacyAudio();
     connected = false;
     app.innerHTML = '<div class="panel"><h1>Connessione non riuscita</h1><p>' + escapeHtml(message) + '</p>' +
@@ -274,13 +286,352 @@
     return 'ORNELLA';
   }
 
+  function legacyVideoKey(data) {
+    return data && data.scene === 'video' && data.video ? 'video:' + data.video.revision : '';
+  }
+
+  function legacyVideoNow() {
+    var data = legacyVideoData();
+    if (data.playing === false && data.pausedAt) return data.pausedAt;
+    return new Date().getTime() + videoClockOffset;
+  }
+
+  function legacyVideoData() {
+    return videoSnapshot && videoSnapshot.video ? videoSnapshot.video : {};
+  }
+
+  function legacyVideoLayerWanted(slide) {
+    var data = legacyVideoData();
+    var timing = data.timing || {};
+    var now = legacyVideoNow();
+    if (slide === 'rapunzel') return data.slide === 'rapunzel';
+    if (slide === 'fuoco') return data.slide === 'fuoco' || !!(data.slide === 'disney' && data.transitionStartedAt && now - data.transitionStartedAt < (timing.disneyFadeMs || 8000));
+    if (slide === 'disney') return data.slide === 'disney' && now >= data.slideStartedAt;
+    return false;
+  }
+
+  function legacyRemoveVideoLayer(slide) {
+    var video = videoLayers[slide];
+    if (video) {
+      try { video.pause(); } catch (error) {}
+      if (video.parentNode) video.parentNode.removeChild(video);
+    }
+    delete videoLayers[slide];
+    delete videoLayerStarts[slide];
+  }
+
+  function legacyAlignVideoLayer(slide, force) {
+    var video = videoLayers[slide];
+    if (!video || video.readyState < 1 || !isFinite(video.duration) || video.duration <= 0) return;
+    prepareLegacyVideoLayer(slide);
+    var data = legacyVideoData();
+    var startedAt = videoLayerStarts[slide] || data.slideStartedAt || legacyVideoNow();
+    var elapsed = Math.max(0, (legacyVideoNow() - startedAt) / 1000);
+    var target = slide === 'fuoco' ? elapsed % video.duration : Math.min(elapsed, Math.max(0, video.duration - 0.05));
+    if (force || Math.abs(video.currentTime - target) > 1.25) {
+      try { video.currentTime = target; } catch (error) {}
+    }
+  }
+
+  function syncLegacyVideoLayerStarts() {
+    var data = legacyVideoData();
+    if (!data.starts) return;
+    var slides = ['rapunzel', 'fuoco', 'disney'];
+    for (var i = 0; i < slides.length; i++) {
+      var start = Number(data.starts[slides[i]]);
+      if (isFinite(start) && start > 0) videoLayerStarts[slides[i]] = start;
+    }
+  }
+
+  function resetLegacyVideoTransport() {
+    var data = legacyVideoData();
+    var slides = ['rapunzel', 'fuoco', 'disney'];
+    for (var i = 0; i < slides.length; i++) {
+      var slide = slides[i];
+      var video = videoLayers[slide];
+      if (!video) continue;
+      if (legacyVideoLayerWanted(slide)) {
+        prepareLegacyVideoLayer(slide);
+        if (slide === 'fuoco' && data.slide === 'disney' && data.transitionStartedAt) {
+          legacyPlayVideoLayer(slide);
+          continue;
+        }
+        legacyAlignVideoLayer(slide, true);
+        legacyPlayVideoLayer(slide);
+      } else if (!video.paused) {
+        try { video.pause(); } catch (error) {}
+      }
+    }
+    legacyUpdateVideoVisibility();
+  }
+
+  function legacyUpdateVideoVisibility() {
+    if (!videoControllerContainer) return;
+    var data = legacyVideoData();
+    var started = data.started === true;
+    var stages = document.getElementById('legacy-video-stages');
+    if (stages) stages.style.visibility = started ? 'visible' : 'hidden';
+  }
+
+  function legacyPlayVideoLayer(slide) {
+    var video = videoLayers[slide];
+    if (!video) return;
+    var data = legacyVideoData();
+    if (data.started === false) {
+      try { video.pause(); } catch (error) {}
+      return;
+    }
+    if (data.playing === false) {
+      try { video.pause(); } catch (error) {}
+      return;
+    }
+    if ((data.available && data.available[slide] === false) || !legacyVideoLayerWanted(slide)) {
+      try { video.pause(); } catch (error) {}
+      return;
+    }
+    if (video.readyState < 3 || (video.ended && slide !== 'fuoco') || !video.paused) return;
+    var key = data.revision + ':' + data.transportRevision + ':' + slide;
+    if (videoPlayBlocked[key]) return;
+    videoPlayBlocked[key] = true;
+    try {
+      var playback = video.play();
+      if (playback && playback.then) playback.then(function () {
+        delete videoPlayBlocked[key];
+      }, function () {});
+      else delete videoPlayBlocked[key];
+    } catch (error) {}
+  }
+
+  function reportLegacyVideoReady(slide) {
+    var video = videoLayers[slide];
+    var data = legacyVideoData();
+    if (!video || video.readyState < 3 || !data.revision) return;
+    var key = data.revision + ':' + slide;
+    if (videoReadyReported[key]) return;
+    videoReadyReported[key] = true;
+    commandSequence++;
+    request('POST', '/api/commands', {command: 'video-ready', commandId: 'legacy-ready-' + data.revision + '-' + slide + '-' + commandSequence, slide: slide, revision: data.revision, ready: true}, function (status) {
+      if (status !== 200) delete videoReadyReported[key];
+    });
+  }
+
+  function prepareLegacyVideoLayer(slide) {
+    if (videoLayerStarts[slide]) return;
+    var data = legacyVideoData();
+    var serverStart = Number(data.starts && data.starts[slide]);
+    videoLayerStarts[slide] = isFinite(serverStart) && serverStart > 0 ? serverStart : slide === 'fuoco' && data.slide === 'disney' ? data.transitionStartedAt : data.slideStartedAt;
+  }
+
+  function legacyEnsureVideoLayer(slide) {
+    if (videoLayers[slide] || !videoControllerContainer) return;
+    var data = legacyVideoData();
+    if (data.available && data.available[slide] === false) return;
+    var stages = document.getElementById('legacy-video-stages');
+    if (!stages) return;
+    var video = document.createElement('video');
+    video.id = 'legacy-video-' + slide;
+    video.className = 'video-layer video-layer--' + slide;
+    video.src = '/api/video/' + slide;
+    video.preload = 'auto';
+    video.autoplay = false;
+    video.loop = slide === 'fuoco';
+    video.setAttribute('playsinline', '');
+    video.setAttribute('aria-label', slide === 'disney' ? 'Disney' : slide === 'fuoco' ? 'Fuoco' : 'Rapunzel');
+    videoLayerStarts[slide] = slide === 'fuoco' && data.slide === 'disney' ? data.transitionStartedAt : slide === data.slide ? data.slideStartedAt : 0;
+    video.oncanplay = function () { reportLegacyVideoReady(slide); };
+    video.oncanplaythrough = function () { reportLegacyVideoReady(slide); };
+    video.onloadedmetadata = function () {
+      if (legacyVideoLayerWanted(slide)) {
+        prepareLegacyVideoLayer(slide);
+        if (slide === 'fuoco' && data.slide === 'disney' && data.transitionStartedAt) {
+          legacyPlayVideoLayer(slide);
+          return;
+        }
+        legacyAlignVideoLayer(slide, true);
+        legacyPlayVideoLayer(slide);
+      }
+      reportLegacyVideoReady(slide);
+    };
+    video.onerror = function () {};
+    videoLayers[slide] = video;
+    stages.appendChild(video);
+    if (video.load) video.load();
+    reportLegacyVideoReady(slide);
+    if (legacyVideoLayerWanted(slide)) {
+      prepareLegacyVideoLayer(slide);
+      legacyAlignVideoLayer(slide, true);
+      legacyPlayVideoLayer(slide);
+    }
+  }
+
+  function resetLegacyVideoPlaybackForRevision(preserveOutgoingFuoco) {
+    var data = legacyVideoData();
+    var slides = ['rapunzel', 'fuoco', 'disney'];
+    var i;
+    for (i = 0; i < slides.length; i++) {
+      var slide = slides[i];
+      var video = videoLayers[slide];
+      if (!video) continue;
+      video.style.opacity = '0';
+      if (slide === 'fuoco' && data.slide === 'disney') {
+        videoLayerStarts.fuoco = videoLayerStarts.fuoco || data.transitionStartedAt;
+        video.style.opacity = '1';
+        legacyPlayVideoLayer(slide);
+        continue;
+      }
+      try { video.pause(); } catch (error) {}
+      if (slide === data.slide) {
+        videoLayerStarts[slide] = data.slideStartedAt;
+        if (slide !== 'disney') legacyAlignVideoLayer(slide, true);
+      } else {
+        videoLayerStarts[slide] = 0;
+        if (slide === 'disney') {
+          try { video.currentTime = 0; } catch (error) {}
+        }
+      }
+    }
+    for (i = 0; i < slides.length; i++) {
+      if (!legacyVideoLayerWanted(slides[i])) continue;
+      prepareLegacyVideoLayer(slides[i]);
+      if (preserveOutgoingFuoco && slides[i] === 'fuoco' && data.slide === 'disney' && data.transitionStartedAt) {
+        legacyPlayVideoLayer(slides[i]);
+        continue;
+      }
+      legacyAlignVideoLayer(slides[i], false);
+      legacyPlayVideoLayer(slides[i]);
+    }
+  }
+
+  function legacyScheduleVideoTick() {
+    if (window.requestAnimationFrame) videoFrame = window.requestAnimationFrame(legacyVideoTick);
+    else videoFrame = setTimeout(legacyVideoTick, 50);
+  }
+
+  function legacyVideoTick() {
+    videoFrame = 0;
+    if (!videoSnapshot || !videoControllerContainer || !videoControllerContainer.parentNode) {
+      stopLegacyVideo();
+      return;
+    }
+    var data = legacyVideoData();
+    var timing = data.timing || {};
+    var now = legacyVideoNow();
+    var slides = ['rapunzel', 'fuoco', 'disney'];
+    var i;
+    for (i = 0; i < slides.length; i++) {
+      legacyEnsureVideoLayer(slides[i]);
+      reportLegacyVideoReady(slides[i]);
+    }
+    if (data.started === false) {
+      for (i = 0; i < slides.length; i++) {
+        var waitingVideo = videoLayers[slides[i]];
+        if (!waitingVideo) continue;
+        if (!waitingVideo.paused) {
+          try { waitingVideo.pause(); } catch (error) {}
+        }
+        waitingVideo.style.opacity = '0';
+      }
+      legacyUpdateVideoVisibility();
+      legacyScheduleVideoTick();
+      return;
+    }
+    var rapunzel = videoLayers.rapunzel;
+    if (rapunzel) {
+      if (!legacyVideoLayerWanted('rapunzel')) rapunzel.style.opacity = '0';
+      else {
+        var rapunzelStart = videoLayerStarts.rapunzel || data.slideStartedAt || now;
+        var rapunzelElapsed = Math.max(0, now - rapunzelStart);
+        rapunzel.style.opacity = String(reducedMotion ? 1 : Math.min(1, rapunzelElapsed / (timing.rapunzelFadeMs || 1500)));
+      }
+    }
+    var fuoco = videoLayers.fuoco;
+    if (fuoco) {
+      if (data.slide === 'disney' && data.transitionStartedAt) {
+        var transitionElapsed = Math.max(0, now - data.transitionStartedAt);
+        var fade = timing.disneyFadeMs || 8000;
+        fuoco.style.opacity = String(reducedMotion ? (transitionElapsed >= fade ? 0 : 1) : Math.max(0, 1 - transitionElapsed / fade));
+      } else fuoco.style.opacity = data.slide === 'fuoco' ? '1' : '0';
+    }
+    var disney = videoLayers.disney;
+    if (disney) disney.style.opacity = legacyVideoLayerWanted('disney') ? '1' : '0';
+    for (i = 0; i < slides.length; i++) {
+      var slide = slides[i];
+      var video = videoLayers[slide];
+      if (!video) continue;
+      if (!legacyVideoLayerWanted(slide) || (data.available && data.available[slide] === false)) {
+        if (!video.paused) {
+          try { video.pause(); } catch (error) {}
+        }
+        video.style.opacity = '0';
+        continue;
+      }
+      prepareLegacyVideoLayer(slide);
+      legacyPlayVideoLayer(slide);
+    }
+    legacyUpdateVideoVisibility();
+    legacyScheduleVideoTick();
+  }
+
+  function stopLegacyVideo() {
+    if (videoFrame) {
+      if (window.cancelAnimationFrame) window.cancelAnimationFrame(videoFrame);
+      else clearTimeout(videoFrame);
+    }
+    videoFrame = 0;
+    var slides = ['rapunzel', 'fuoco', 'disney'];
+    for (var i = 0; i < slides.length; i++) legacyRemoveVideoLayer(slides[i]);
+    videoLayers = {};
+    videoLayerStarts = {};
+    videoReadyReported = {};
+    videoPlayBlocked = {};
+    videoControllerKey = '';
+    videoTransportRevision = -1;
+    videoControllerContainer = null;
+    videoSnapshot = null;
+  }
+
+  function syncLegacyVideo(data) {
+    if (!data || data.scene !== 'video' || !data.video) {
+      stopLegacyVideo();
+      return;
+    }
+    var container = document.getElementById('legacy-video-sequence');
+    if (!container) {
+      stopLegacyVideo();
+      return;
+    }
+    var key = legacyVideoKey(data);
+    var containerChanged = container !== videoControllerContainer;
+    var revisionChanged = key !== videoControllerKey;
+    var transportChanged = Number(data.video.transportRevision) !== videoTransportRevision;
+    if (containerChanged) {
+      stopLegacyVideo();
+      videoControllerKey = key;
+      videoControllerContainer = container;
+    } else if (revisionChanged) videoControllerKey = key;
+    videoSnapshot = data;
+    videoTransportRevision = Number(data.video.transportRevision);
+    videoClockOffset = Number(data.video.serverTime) - new Date().getTime();
+    syncLegacyVideoLayerStarts();
+    var slides = ['rapunzel', 'fuoco', 'disney'];
+    for (var i = 0; i < slides.length; i++) legacyEnsureVideoLayer(slides[i]);
+    if (containerChanged || revisionChanged) resetLegacyVideoPlaybackForRevision(!containerChanged);
+    else if (transportChanged) resetLegacyVideoTransport();
+    legacyUpdateVideoVisibility();
+    if (!videoFrame) legacyScheduleVideoTick();
+  }
+
   function sceneHtml(data) {
     var scene = data.scene || 'board';
     if (scene === 'board') return '';
     if (scene === 'intro') return '<div class="panel"><h1>LA RUOTA DELLA FORTUNA</h1><h2>SPECIALE LAUREA ORNELLA</h2></div>';
     if (scene === 'congrats') return '<div class="panel"><h1>COMPLIMENTI DOTTORESSA!</h1><h2>ORNELLA, DOTTORESSA IN TECNOLOGIE ALIMENTARI!</h2></div>';
     if (scene === 'credits') return '<div class="panel"><h1>SIGLA</h1><p>TITOLI DI CODA</p><p>Una puntata speciale per Ornella</p><p>La Ruota delle Meraviglie sta per iniziare…</p></div>';
-    if (scene === 'video') return '';
+    if (scene === 'video') {
+      return '<div class="video-sequence" id="legacy-video-sequence"><div class="video-stages" id="legacy-video-stages"></div>' +
+        '</div>' +
+        (data.revealText ? '<h1 class="video-reveal-title">' + escapeHtml(data.revealText) + '</h1>' : '');
+    }
     if (scene === 'reveal') return '<div class="panel"><h2>IL TUO SOGNO TI ASPETTA</h2><h1>' + escapeHtml(data.revealText) + '</h1><h2>PREPARATI A PARTIRE!</h2></div>';
     return '<div class="panel"><h1>Schremo neutro</h1></div>';
   }
@@ -314,8 +665,11 @@
       return;
     }
     var data = snapshot;
+    if (!data || data.scene !== 'video') stopLegacyVideo();
+    document.body.className = data && data.scene === 'video' ? 'legacy-video-active' : '';
     if (data.scene !== 'board') {
       app.innerHTML = sceneHtml(data) + '<p class="footer"><a href="/diagnostic.html">Diagnostica browser</a></p>';
+      if (data.scene === 'video') syncLegacyVideo(data);
       return;
     }
     var finalMode = Boolean(data.finalMode);
@@ -444,6 +798,8 @@
       return;
     }
     var previous = snapshot;
+    var previousVideoKey = legacyVideoKey(previous);
+    var nextVideoKey = legacyVideoKey(data);
     snapshot = data;
     connected = true;
     syncLegacyAudioTest(data);
@@ -461,6 +817,10 @@
         spinPending = false;
       }
     }
+    if (nextVideoKey && previousVideoKey && document.getElementById('legacy-video-sequence')) {
+      syncLegacyVideo(data);
+      return;
+    }
     render();
   }
 
@@ -469,6 +829,15 @@
       if (status === 200) receive(data);
       else {
         connected = false;
+        if (status === 401 && sessionOpened) {
+          sessionOpened = false;
+          snapshot = null;
+          pollTimer = null;
+          stopLegacyVideo();
+          stopLegacyAudio();
+          window.location.replace('/');
+          return;
+        }
         if (status === 401) claim();
         else if (snapshot) render();
       }
@@ -477,8 +846,9 @@
   }
 
   function claim() {
-    request('GET', '/api/session', undefined, function (status, data) {
+    request('POST', '/api/session/open', {role: 'tv'}, function (status, data) {
       if (status === 200 && data.role === 'tv') {
+        sessionOpened = true;
         poll();
         return;
       }
@@ -486,14 +856,7 @@
         showError('Questo browser è già collegato come ' + data.role + '. Usa un browser separato per la TV.');
         return;
       }
-      if (status !== 401) {
-        showError(data.error || 'Server non raggiungibile.');
-        return;
-      }
-      request('POST', '/api/session/join-tv', {}, function (joinStatus, joinData) {
-        if (joinStatus === 200) poll();
-        else showError(joinData.error || 'Impossibile collegare la TV.');
-      });
+      showError(data.error || 'Impossibile collegare la TV.');
     });
   }
 
@@ -516,6 +879,7 @@
 
   document.addEventListener('click', unlockLegacyLocalAudio);
   document.addEventListener('keydown', unlockLegacyLocalAudio);
+  window.addEventListener('beforeunload', stopLegacyVideo);
 
   if (window.location.hash !== '#tv') {
     app.innerHTML = '<div class="panel"><h1>LA RUOTA DELLA FORTUNA</h1><p>Speciale laurea Ornella</p>' +

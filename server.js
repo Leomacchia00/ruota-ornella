@@ -25,16 +25,16 @@ const STATIC_ASSETS = new Map([
   ['/video-placeholder.html', ['video-placeholder.html', 'text/html; charset=utf-8']],
   ['/tv-legacy.html', ['tv-legacy.html', 'text/html; charset=utf-8']],
   ['/wheel-rules.js', ['wheel-rules.js', 'text/javascript; charset=utf-8']],
-  ['/Video Project 2.mp4', ['Video Project 2.mp4', 'video/mp4']],
   ['/client/session-client.js', ['client/session-client.js', 'text/javascript; charset=utf-8']],
   ['/client/tv-remote.js', ['client/tv-remote.js', 'text/javascript; charset=utf-8']],
   ['/client/game-client.js', ['client/game-client.js', 'text/javascript; charset=utf-8']]
 ]);
 const REGIA_COMMANDS = new Set([
   'spin', 'letter', 'vowel', 'solve', 'select-round', 'score', 'start-triplete', 'start-wonder', 'stop-timer', 'undo',
-  'panic', 'reveal', 'reset-round', 'reset-match', 'scene', 'next', 'audio-play', 'audio-stop', 'set-audio-output', 'audio-test'
+  'panic', 'reveal', 'reset-round', 'reset-match', 'scene', 'next', 'video-open', 'video-slide', 'video-close',
+  'video-play', 'video-pause', 'video-seek', 'video-restart', 'audio-play', 'audio-stop', 'set-audio-output', 'audio-test'
 ]);
-const TV_COMMANDS = new Set(['spin']);
+const TV_COMMANDS = new Set(['spin', 'video-ready']);
 
 function token() {
   return crypto.randomBytes(32).toString('base64url');
@@ -91,7 +91,11 @@ function privateHostNames() {
 
 function createServer(options = {}) {
   const staticRoot = path.resolve(options.staticRoot || __dirname);
-  const finalVideoPath = path.resolve(options.finalVideoPath || path.join(__dirname, 'media', 'finale.mp4'));
+  const videoPaths = {
+    rapunzel: path.resolve(options.videoPaths && options.videoPaths.rapunzel || path.join(__dirname, 'Video', 'Rapunzel.mp4')),
+    fuoco: path.resolve(options.videoPaths && options.videoPaths.fuoco || path.join(__dirname, 'Video', 'Fuoco.mp4')),
+    disney: path.resolve(options.videoPaths && options.videoPaths.disney || path.join(__dirname, 'Video', 'Disneyland.mp4'))
+  };
   const musicalAudioPath = path.resolve(options.musicalAudioPath || path.join(__dirname, 'Rita Pavone - Viva la pappa col pomodoro (Official Audio).mp3'));
   const sessions = new Map();
   const clients = new Set();
@@ -148,6 +152,15 @@ function createServer(options = {}) {
     return COOKIE_NAME + '=' + value + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200';
   }
 
+  function mediaAvailable(filePath) {
+    try {
+      const stats = fs.statSync(filePath);
+      return stats.isFile() && stats.size > 0;
+    } catch {
+      return false;
+    }
+  }
+
   function snapshotFor(role) {
     const current = match ? match.getState() : state;
     const snapshot = match ? match.snapshot(role) : role === 'regia' ? projectRegiaSnapshot(state, options.wheelConfig) : projectTvSnapshot(state, options.wheelConfig);
@@ -155,9 +168,11 @@ function createServer(options = {}) {
     snapshot.audioStatus = audioStatuses[role] || {ready: false, updatedAt: 0};
     if (role === 'regia') snapshot.tvAudioStatus = audioStatuses.tv;
     snapshot.audioAvailable = Boolean(current.index === 4 && current.scene === 'board' && fs.existsSync(musicalAudioPath));
-    if (role === 'tv') {
-      snapshot.finalVideoAvailable = Boolean(current.index === 12 && current.scene === 'video' && current.finalSolvedCorrect && fs.existsSync(finalVideoPath));
-    }
+    snapshot.video.available = {
+      rapunzel: mediaAvailable(videoPaths.rapunzel),
+      fuoco: mediaAvailable(videoPaths.fuoco),
+      disney: mediaAvailable(videoPaths.disney)
+    };
     return snapshot;
   }
 
@@ -210,13 +225,15 @@ function createServer(options = {}) {
     fs.createReadStream(filePath, {start, end}).pipe(response);
   }
 
-  function serveFinalVideo(request, response, session) {
+  function serveVideo(request, response, session, slide) {
+    if (match) match.tick();
     const current = match ? match.getState() : state;
-    if (!session || session.role !== 'tv' || !current || current.index !== 12 || current.scene !== 'video' || !current.finalSolvedCorrect) {
+    const preloadAllowed = Boolean(current && current.scene === 'video' && current.index === 12 && videoPaths[slide]);
+    if (!session || session.role !== 'tv' || !preloadAllowed) {
       sendJson(response, 403, {error: 'Video non ancora autorizzato'});
       return;
     }
-    serveMediaFile(request, response, finalVideoPath, 'video/mp4', 'Video finale non caricato');
+    serveMediaFile(request, response, videoPaths[slide], 'video/mp4', 'Video non caricato');
   }
 
   function serveMusicalAudio(request, response, session) {
@@ -281,6 +298,11 @@ function createServer(options = {}) {
       ? hostHeader.slice(1, hostHeader.indexOf(']'))
       : hostHeader.split(':')[0];
     if (!allowedHosts.has(hostName)) { sendJson(response, 421, {error: 'Host not allowed'}); return; }
+    if (pathname === '/favicon.ico' && (request.method === 'GET' || request.method === 'HEAD')) {
+      response.writeHead(204, {'Cache-Control': 'public, max-age=86400'});
+      response.end();
+      return;
+    }
 
       if (pathname.startsWith('/api/')) {
         response.setHeader('Cache-Control', 'no-store');
@@ -305,7 +327,10 @@ function createServer(options = {}) {
             const body = await readJson(request);
             if (body.confirm !== true) { sendJson(response, 400, {error: 'Confirmation required to reset browser sessions'}); return; }
             for (const client of clients) {
-              try { client.response.end(); } catch {}
+              try {
+                client.response.write('event: session-reset\ndata: {"reset":true}\n\n');
+                client.response.end();
+              } catch {}
             }
             clients.clear();
             sessions.clear();
@@ -314,6 +339,20 @@ function createServer(options = {}) {
             audioStatuses.regia = {ready: false, updatedAt: 0};
             regiaClaimed = false;
             sendJson(response, 200, {reset: true, matchPreserved: true});
+          } catch (error) { sendJson(response, error.statusCode || 400, {error: error.message}); }
+          return;
+        }
+        if (pathname === '/api/session/open' && request.method === 'POST') {
+          try {
+            const body = await readJson(request);
+            if (body.role !== 'regia' && body.role !== 'tv') { sendJson(response, 400, {error: 'Invalid session role'}); return; }
+            const existing = sessionFor(request);
+            if (existing) { sendJson(response, 200, {role: existing.role, tvPaired: sessionsHasRole('tv')}); return; }
+            if (body.role === 'regia') {
+              if (regiaClaimed) { sendJson(response, 409, {error: 'Regia già collegata'}); return; }
+              regiaClaimed = true;
+            } else if (sessionsHasRole('tv')) { sendJson(response, 409, {error: 'TV già collegata'}); return; }
+            grantSession(response, body.role);
           } catch (error) { sendJson(response, error.statusCode || 400, {error: error.message}); }
           return;
         }
@@ -343,8 +382,9 @@ function createServer(options = {}) {
         serveMusicalAudio(request, response, sessionFor(request));
         return;
       }
-      if (pathname === '/api/final-video' && (request.method === 'GET' || request.method === 'HEAD')) {
-        serveFinalVideo(request, response, sessionFor(request));
+      const videoRoute = pathname.match(/^\/api\/video\/(rapunzel|fuoco|disney)$/);
+      if (videoRoute && (request.method === 'GET' || request.method === 'HEAD')) {
+        serveVideo(request, response, sessionFor(request), videoRoute[1]);
         return;
       }
       if (pathname === '/api/session/claim' && request.method === 'POST') {

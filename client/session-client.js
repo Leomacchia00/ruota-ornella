@@ -63,17 +63,34 @@
       });
     }
 
-    function connect(onSnapshot, onStatus) {
+    function connect(onSnapshot, onStatus, onReset) {
+      var resetHandled = false;
+      function handleReset() {
+        if (resetHandled) return;
+        resetHandled = true;
+        if (typeof onReset === 'function') onReset();
+        else if (typeof onStatus === 'function') onStatus(false, 'Session reset');
+      }
       if (typeof EventSourceImpl === 'function') {
         if (source) source.close();
         source = new EventSourceImpl('/api/events');
+        source.addEventListener('session-reset', handleReset);
         source.addEventListener('snapshot', function (event) {
           try { onSnapshot(JSON.parse(event.data)); }
           catch (error) { if (typeof onStatus === 'function') onStatus(false, 'Invalid server snapshot'); }
         });
         source.onopen = function () { if (typeof onStatus === 'function') onStatus(true, 'Connected'); };
-        source.onerror = function () { if (typeof onStatus === 'function') onStatus(false, 'Reconnecting'); };
+        source.onerror = function () {
+          if (resetHandled) return;
+          request('/api/session', 'GET').then(function (session) {
+            if (session === null) handleReset();
+            else if (typeof onStatus === 'function') onStatus(false, 'Reconnecting');
+          }).catch(function () {
+            if (!resetHandled && typeof onStatus === 'function') onStatus(false, 'Reconnecting');
+          });
+        };
         return function close() {
+          resetHandled = true;
           if (source) source.close();
           source = null;
         };
@@ -89,13 +106,19 @@
           onSnapshot(snapshot);
           if (typeof onStatus === 'function') onStatus(true, 'Connected');
         }).catch(function (error) {
-          if (!stopped && typeof onStatus === 'function') onStatus(false, error.message || 'Reconnecting');
+          if (error.status === 401) {
+            stopped = true;
+            if (pollTimer !== null) clearIntervalImpl(pollTimer);
+            pollTimer = null;
+            handleReset();
+          } else if (!stopped && typeof onStatus === 'function') onStatus(false, error.message || 'Reconnecting');
         }).then(function () { inFlight = false; });
       }
       poll();
       pollTimer = setIntervalImpl(poll, options.pollInterval || 1000);
       return function close() {
         stopped = true;
+        resetHandled = true;
         if (pollTimer !== null) clearIntervalImpl(pollTimer);
         pollTimer = null;
       };
@@ -103,9 +126,7 @@
 
     function identifyOrClaim(role) {
       if (role !== 'regia' && role !== 'tv') return Promise.reject(new Error('Invalid session role'));
-      return request('/api/session', 'GET').then(function (session) {
-        return session || (role === 'regia' ? request('/api/session/claim', 'POST', {}) : request('/api/session/join-tv', 'POST', {}));
-      });
+      return request('/api/session/open', 'POST', {role: role});
     }
 
     function close() {

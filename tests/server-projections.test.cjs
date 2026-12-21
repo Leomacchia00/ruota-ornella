@@ -139,6 +139,41 @@ test('the final surprise enters the TV projection only after the reveal scene st
   assert.equal(after.revealText, REVEAL_TEXT);
 });
 
+test('video projection exposes playback state and timing without leaking round data', () => {
+  const state = roundState(12, {
+    scene: 'video',
+    videoSlide: 'disney',
+    videoRevision: 7,
+    videoSlideStartedAt: 104000,
+    videoTransitionStartedAt: 100000,
+    videoReady: {rapunzel: true, fuoco: false, disney: true},
+    videoStarted: true,
+    videoPlaying: false,
+    videoPausedAt: 100500,
+    videoTransportRevision: 4,
+    videoStarts: {rapunzel: 100000, fuoco: 101000, disney: 104000},
+    serverTime: 101000,
+    hostSecret: ROUNDS[12][2]
+  });
+  const tv = projectTvSnapshot(state, Rules.getConfig());
+  assert.equal(tv.video.slide, 'disney');
+  assert.equal(tv.video.revision, 7);
+  assert.equal(tv.video.slideStartedAt, 104000);
+  assert.equal(tv.video.transitionStartedAt, 100000);
+  assert.deepEqual(tv.video.ready, {rapunzel: true, fuoco: false, disney: true});
+  assert.equal(tv.video.started, true);
+  assert.equal(tv.video.playing, false);
+  assert.equal(tv.video.pausedAt, 100500);
+  assert.equal(tv.video.transportRevision, 4);
+  assert.deepEqual(tv.video.starts, {rapunzel: 100000, fuoco: 101000, disney: 104000});
+  assert.equal(tv.video.serverTime, 101000);
+  assert.equal(tv.video.timing.disneyStartDelayMs, 4000);
+  assert.equal(tv.video.timing.disneyFadeMs, 8000);
+  assert.ok(!JSON.stringify(tv).includes(ROUNDS[12][2]));
+  assert.ok(!JSON.stringify(tv).includes('hostSecret'));
+  assert.equal(projectRegiaSnapshot(state, Rules.getConfig()).video.revision, 7);
+});
+
 test('Wonder 1 keeps the TV concealed until Start, then reveals the preselected letters together', () => {
   const selected = ['T', 'H', 'S', 'F', 'P', 'A'];
   const before = projectTvSnapshot(roundState(10, {wonderStageStarted: false, wonderLettersReady: true, letters: selected}));

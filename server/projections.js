@@ -6,6 +6,39 @@ const Rules = require('../wheel-rules.js');
 const {getRound, listRoundSummaries, REVEAL_TEXT} = require('./game-data.js');
 const TV_SCENES = new Set(['intro', 'board', 'congrats', 'credits', 'bonus', 'video', 'reveal', 'neutral']);
 const WONDER_ROUNDS = new Set([10, 11, 12]);
+const VIDEO_SLIDES = new Set(['rapunzel', 'fuoco', 'disney']);
+
+function projectVideo(current, wheelConfig) {
+  const timing = Rules.getConfig(wheelConfig).video;
+  return {
+    slide: VIDEO_SLIDES.has(current.videoSlide) ? current.videoSlide : 'rapunzel',
+    revision: Number.isInteger(current.videoRevision) && current.videoRevision >= 0 ? current.videoRevision : 0,
+    slideStartedAt: Number.isFinite(current.videoSlideStartedAt) ? Math.max(0, current.videoSlideStartedAt) : 0,
+    transitionStartedAt: Number.isFinite(current.videoTransitionStartedAt) ? Math.max(0, current.videoTransitionStartedAt) : 0,
+    serverTime: Number.isFinite(current.serverTime) ? current.serverTime : Date.now(),
+    timing: {
+      rapunzelDurationMs: timing.rapunzelDurationMs,
+      rapunzelFadeMs: timing.rapunzelFadeMs,
+      disneyStartDelayMs: timing.disneyStartDelayMs,
+      disneyFadeMs: timing.disneyFadeMs
+    },
+    available: {rapunzel: false, fuoco: false, disney: false},
+    ready: {
+      rapunzel: Boolean(current.videoReady && current.videoReady.rapunzel),
+      fuoco: Boolean(current.videoReady && current.videoReady.fuoco),
+      disney: Boolean(current.videoReady && current.videoReady.disney)
+    },
+    started: current.videoStarted === true,
+    playing: current.videoStarted === true && current.videoPlaying !== false,
+    pausedAt: Number.isFinite(current.videoPausedAt) ? Math.max(0, current.videoPausedAt) : 0,
+    transportRevision: Number.isInteger(current.videoTransportRevision) && current.videoTransportRevision >= 0 ? current.videoTransportRevision : 0,
+    starts: {
+      rapunzel: Number.isFinite(current.videoStarts && current.videoStarts.rapunzel) ? Math.max(0, current.videoStarts.rapunzel) : 0,
+      fuoco: Number.isFinite(current.videoStarts && current.videoStarts.fuoco) ? Math.max(0, current.videoStarts.fuoco) : 0,
+      disney: Number.isFinite(current.videoStarts && current.videoStarts.disney) ? Math.max(0, current.videoStarts.disney) : 0
+    }
+  };
+}
 
 if (!Board) throw new Error('board-engine.js must initialize before server projections');
 
@@ -177,7 +210,7 @@ function projectTvSnapshot(state, wheelConfig) {
         timeoutRevealRemaining: Number.isFinite(current.timeoutRevealRemaining) ? Math.max(0, current.timeoutRevealRemaining) : 0,
         connected: true
       },
-      finalVideoAvailable: current.scene === 'video'
+      video: projectVideo(current, wheelConfig)
     };
   }
 
@@ -236,7 +269,7 @@ function projectRegiaSnapshot(state, wheelConfig) {
     penaltyUntil: Number.isFinite(current.penaltyUntil) ? current.penaltyUntil : 0,
       media: current.media === 'playing' ? 'playing' : 'stopped',
       message: typeof current.message === 'string' ? current.message : '',
-      finalVideoAvailable: current.scene === 'video'
+      video: projectVideo(current, wheelConfig)
     };
   }
 

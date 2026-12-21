@@ -9,20 +9,24 @@ const {ROUNDS} = require('../server/game-data.js');
 const {createMatch, createInitialState} = require('../server/match.js');
 const {createPersistence} = require('../server/persistence.js');
 
-function fixture({index = 0, score = 0, bonus = index >= 10, wonderTimerInitialized = false, wonderStageStarted = false, remaining = 0, deadline = 0, now = 100000, config, storage, randomSpin} = {}) {
+function fixture({index = 0, score = 0, bonus = index >= 10, solved = false, finalSolvedCorrect = false, wonderTimerInitialized = false, wonderStageStarted = false, remaining = 0, deadline = 0, now = 100000, config, storage, randomSpin, overrides = {}} = {}) {
   let clock = now;
   const match = createMatch({
     now: () => clock,
     randomSpin: randomSpin || (() => ({index: 0, turns: 4, durationMs: 3000})),
     config: config || Rules.getConfig(),
     storage: storage || null,
-    initialState: Object.assign(createInitialState(now), {index, scene: 'board', score, roundStartScore: score, bonus, wonderTimerInitialized, wonderStageStarted, remaining, deadline})
+    initialState: Object.assign(createInitialState(now), {index, scene: 'board', score, roundStartScore: score, bonus, solved, finalSolvedCorrect, wonderTimerInitialized, wonderStageStarted, remaining, deadline}, overrides)
   });
   return {match, advance: ms => { clock += ms; }, getNow: () => clock};
 }
 
 async function command(match, name, payload = {}, role = 'regia') {
   return match.handleCommand(name, payload, {role});
+}
+
+async function reportAllVideoReady(match, revision) {
+  for (const slide of ['rapunzel', 'fuoco', 'disney']) await command(match, 'video-ready', {slide, revision, ready: true}, 'tv');
 }
 
 test('match state starts safe and getState returns an isolated copy', () => {
@@ -32,6 +36,16 @@ test('match state starts safe and getState returns an isolated copy', () => {
   state.score = 999999;
   assert.equal(match.getState().score, 125);
   assert.equal(match.getState().roundStartScore, 125);
+  assert.equal(match.getState().videoSlide, 'rapunzel');
+  assert.equal(match.getState().videoRevision, 0);
+  assert.equal(match.getState().videoSlideStartedAt, 0);
+  assert.equal(match.getState().videoTransitionStartedAt, 0);
+  assert.deepEqual(match.getState().videoReady, {rapunzel: false, fuoco: false, disney: false});
+  assert.equal(match.getState().videoPlaying, true);
+  assert.equal(match.getState().videoStarted, false);
+  assert.equal(match.getState().videoPausedAt, 0);
+  assert.equal(match.getState().videoTransportRevision, 0);
+  assert.deepEqual(match.getState().videoStarts, {rapunzel: 0, fuoco: 0, disney: 0});
 });
 
 test('only regia can select rounds, and a new round banks the carried total', async () => {
@@ -42,6 +56,46 @@ test('only regia can select rounds, and a new round banks the carried total', as
   assert.equal(match.getState().score, 800);
   assert.equal(match.getState().roundStartScore, 800);
   await assert.rejects(command(match, 'select-round', {index: 99}), {statusCode: 400});
+});
+
+test('regia can select every round directly and start a directly selected Wonder with a fresh paused timer', async () => {
+  const {match, getNow} = fixture({index: 0, bonus: false});
+  for (let index = 0; index <= 12; index++) {
+    await command(match, 'select-round', {index});
+    assert.equal(match.getState().index, index);
+    assert.equal(match.getState().scene, 'board');
+    if (index >= 10) {
+      assert.equal(match.getState().bonus, true);
+      assert.equal(match.getState().remaining, 60000);
+      assert.equal(match.getState().deadline, 0);
+    }
+  }
+  await command(match, 'select-round', {index: 11});
+  await command(match, 'start-wonder');
+  assert.equal(match.getState().wonderStageStarted, true);
+  assert.equal(match.getState().deadline, getNow() + 60000);
+});
+
+test('next advances Wonders without requiring a solve and preserves the shared timer', async () => {
+  const {match} = fixture({index: 10, bonus: true, wonderTimerInitialized: true, remaining: 42000});
+  await command(match, 'next');
+  assert.equal(match.getState().index, 11);
+  assert.equal(match.getState().remaining, 42000);
+  await command(match, 'next');
+  assert.equal(match.getState().index, 12);
+  assert.equal(match.getState().remaining, 42000);
+});
+
+test('regia can override scene, solved and timeout state with a non-empty solution', async () => {
+  const {match} = fixture({index: 12, bonus: true, solved: true, wonderTimerInitialized: true, wonderStageStarted: true, overrides: {scene: 'neutral', wonderFailed: true, wonderTimeoutRevealAt: 103000}});
+  await assert.rejects(command(match, 'solve', {solution: '   '}), {statusCode: 400});
+  await command(match, 'solve', {solution: ROUNDS[12][2]});
+  assert.equal(match.getState().scene, 'neutral');
+  assert.equal(match.getState().solved, true);
+  assert.equal(match.getState().finalSolvedCorrect, true);
+  assert.equal(match.getState().wonderFailed, false);
+  assert.equal(match.getState().wonderTimeoutRevealAt, 0);
+  await assert.rejects(command(match, 'solve', {solution: ROUNDS[12][2]}, 'tv'), {statusCode: 403});
 });
 
 test('server picks a random sector with variable turns, TV can spin and duplicate spins are rejected', async () => {
@@ -189,7 +243,8 @@ test('correct solution is normalized and awards only the configured bonus once',
   await command(match, 'solve', {solution: ROUNDS[0][2].toLowerCase().replaceAll('à', 'a')});
   assert.equal(match.getState().solved, true);
   assert.equal(match.getState().score, 1050);
-  await assert.rejects(command(match, 'solve', {solution: ROUNDS[0][2]}), {statusCode: 409});
+  await command(match, 'solve', {solution: ROUNDS[0][2]});
+  assert.equal(match.getState().score, 1050);
 });
 
 test('regular correct solves award bonus; final boards have no pot and regia reveal gives none', async () => {
@@ -246,7 +301,8 @@ test('Triplete waits for Start, then flips one random board cell every interval'
   advance(4999);
   assert.equal(match.tick(), false);
   assert.deepEqual(match.getState().tripleteCells, []);
-  await assert.rejects(command(match, 'solve', {solution: ROUNDS[5][2]}), {statusCode: 409});
+  await command(match, 'solve', {solution: 'NOT THE PHRASE'});
+  assert.equal(match.getState().solved, false);
   await command(match, 'start-triplete');
   const seed = match.getState().superfastSeed;
   assert.ok(Number.isInteger(seed) && seed > 0);
@@ -264,7 +320,9 @@ test('Triplete waits for Start, then flips one random board cell every interval'
   for (let i = 1; i < totalCells; i++) { advance(5000); match.tick(); }
   assert.deepEqual(match.getState().tripleteCells, expectedOrder);
   assert.equal(match.getState().tripleteExpired, true);
-  await assert.rejects(command(match, 'solve', {solution: ROUNDS[5][2]}), {statusCode: 409});
+  await command(match, 'solve', {solution: ROUNDS[5][2]});
+  assert.equal(match.getState().solved, true);
+  assert.equal(match.getState().tripleteExpired, false);
 });
 
 test('Triplete Superfast previews one cell, closes it and settles individual cells after 20 seconds', async () => {
@@ -325,6 +383,256 @@ test('finale timer is initialized once, pauses at stage changes and resumes with
   assert.equal(match.getState().remaining, 50000);
   assert.equal(match.getState().deadline, 160000);
   assert.equal(match.getState().wonderStageStarted, true);
+});
+
+test('next follows the ordered rounds, finto finale, sigla and Wonders', async () => {
+  const {match} = fixture({index: 0, score: 900});
+  await command(match, 'scene', {scene: 'intro'});
+  await command(match, 'next');
+  assert.equal(match.getState().index, 0);
+  assert.equal(match.getState().scene, 'board');
+  for (let index = 1; index <= 9; index++) {
+    await command(match, 'next');
+    assert.equal(match.getState().index, index);
+    assert.equal(match.getState().scene, 'board');
+  }
+  await command(match, 'next');
+  assert.equal(match.getState().index, 9);
+  assert.equal(match.getState().scene, 'congrats');
+  await command(match, 'next');
+  assert.equal(match.getState().scene, 'credits');
+  await command(match, 'next');
+  assert.equal(match.getState().index, 10);
+  assert.equal(match.getState().scene, 'board');
+  assert.equal(match.getState().bonus, true);
+});
+
+test('next opens Rapunzel from Wonder 3 even after timeout without a correct solve', async () => {
+  const {match} = fixture({index: 12, bonus: true, solved: true, wonderTimerInitialized: true, wonderStageStarted: true, remaining: 0, deadline: 130000, overrides: {wonderFailed: true}});
+  await command(match, 'next');
+  assert.equal(match.getState().scene, 'video');
+  assert.equal(match.getState().videoSlide, 'rapunzel');
+  assert.equal(match.getState().videoRevision, 1);
+  assert.equal(match.getState().videoSlideStartedAt, 0);
+  await command(match, 'video-ready', {slide: 'rapunzel', revision: 1, ready: true}, 'tv');
+  assert.equal(match.getState().videoSlideStartedAt, 100000);
+  assert.equal(match.getState().deadline, 0);
+});
+
+test('next advances all three Wonders and opens the video only on the following command', async () => {
+  const {match} = fixture({index: 10, bonus: true, wonderTimerInitialized: true, remaining: 60000});
+  for (const letter of ['T', 'H', 'S', 'F', 'P', 'A']) await command(match, 'letter', {letter});
+  await command(match, 'start-wonder');
+  await command(match, 'solve', {solution: ROUNDS[10][2]});
+  await command(match, 'next');
+  assert.equal(match.getState().index, 11);
+  await command(match, 'start-wonder');
+  await command(match, 'solve', {solution: ROUNDS[11][2]});
+  await command(match, 'next');
+  assert.equal(match.getState().index, 12);
+  await command(match, 'start-wonder');
+  await command(match, 'solve', {solution: ROUNDS[12][2]});
+  assert.equal(match.getState().scene, 'board');
+  assert.equal(match.getState().finalSolvedCorrect, true);
+  await command(match, 'next');
+  assert.equal(match.getState().scene, 'video');
+  assert.equal(match.getState().videoSlide, 'rapunzel');
+});
+
+test('correct final solve stays on the current scene and stops the shared timer', async () => {
+  const {match} = fixture({index: 12, bonus: true, wonderTimerInitialized: true, wonderStageStarted: true, remaining: 30000, deadline: 130000});
+  await command(match, 'solve', {solution: ROUNDS[12][2]});
+  assert.equal(match.getState().scene, 'board');
+  assert.equal(match.getState().finalSolvedCorrect, true);
+  assert.equal(match.getState().deadline, 0);
+  assert.equal(match.getState().remaining, 30000);
+});
+
+test('video commands are regia-only, gated to Wonder 3 and driven by authoritative timestamps', async () => {
+  const early = fixture({index: 11, bonus: true});
+  await assert.rejects(command(early.match, 'video-open'), {statusCode: 409});
+
+  const config = Rules.getConfig({video: {rapunzelDurationMs: 1000, rapunzelFadeMs: 1500, disneyStartDelayMs: 4000, disneyFadeMs: 8000}});
+  const {match, advance} = fixture({index: 12, bonus: true, config});
+  await assert.rejects(command(match, 'video-open', {}, 'tv'), {statusCode: 403});
+  await command(match, 'video-open');
+  await reportAllVideoReady(match, 1);
+  await command(match, 'video-play');
+  assert.equal(match.getState().scene, 'video');
+  assert.equal(match.getState().videoSlide, 'rapunzel');
+  assert.equal(match.getState().videoRevision, 1);
+  advance(999);
+  match.tick();
+  assert.equal(match.getState().videoSlide, 'rapunzel');
+  advance(1);
+  match.tick();
+  assert.equal(match.getState().videoSlide, 'fuoco');
+  assert.equal(match.getState().videoRevision, 2);
+  assert.equal(match.getState().videoSlideStartedAt, 101000);
+  await reportAllVideoReady(match, 2);
+
+  await assert.rejects(command(match, 'video-slide', {slide: 'disney'}, 'tv'), {statusCode: 403});
+  await command(match, 'video-slide', {slide: 'disney'});
+  assert.equal(match.getState().videoSlide, 'disney');
+  assert.equal(match.getState().videoTransitionStartedAt, 101000);
+  assert.equal(match.getState().videoSlideStartedAt, 105000);
+  assert.equal(match.getState().videoRevision, 3);
+  await reportAllVideoReady(match, 3);
+  advance(7999);
+  match.tick();
+  assert.equal(match.getState().videoTransitionStartedAt, 101000);
+  advance(1);
+  match.tick();
+  assert.equal(match.getState().videoTransitionStartedAt, 0);
+  assert.equal(match.getState().videoRevision, 3);
+  assert.equal(match.getState().videoSlideStartedAt, 105000);
+
+  await command(match, 'video-slide', {slide: 'fuoco'});
+  assert.equal(match.getState().videoSlide, 'fuoco');
+  assert.equal(match.getState().videoTransitionStartedAt, 0);
+  assert.equal(match.getState().videoRevision, 4);
+  await command(match, 'video-close');
+  assert.equal(match.getState().scene, 'board');
+  assert.equal(match.getState().videoRevision, 5);
+});
+
+test('video transitions wait for current TV readiness and reject stale reports', async () => {
+  const config = Rules.getConfig({video: {rapunzelDurationMs: 1000, disneyStartDelayMs: 4000, disneyFadeMs: 8000}});
+  const {match, advance} = fixture({index: 12, bonus: true, config});
+  await command(match, 'video-open');
+  await command(match, 'video-ready', {slide: 'rapunzel', revision: 1, ready: true}, 'tv');
+  await command(match, 'video-play');
+  advance(1000);
+  match.tick();
+  assert.equal(match.getState().videoSlide, 'rapunzel');
+  await assert.rejects(command(match, 'video-slide', {slide: 'fuoco'}), {statusCode: 409});
+
+  await command(match, 'video-ready', {slide: 'fuoco', revision: 1, ready: true}, 'tv');
+  match.tick();
+  assert.equal(match.getState().videoSlide, 'fuoco');
+  assert.equal(match.getState().videoRevision, 2);
+  assert.deepEqual(match.getState().videoReady, {rapunzel: false, fuoco: false, disney: false});
+  await assert.rejects(command(match, 'video-slide', {slide: 'disney'}), {statusCode: 409});
+  await assert.rejects(command(match, 'video-ready', {slide: 'disney', revision: 1, ready: true}, 'tv'), {statusCode: 409});
+
+  await command(match, 'video-ready', {slide: 'fuoco', revision: 2, ready: true}, 'tv');
+  await command(match, 'video-ready', {slide: 'disney', revision: 2, ready: true}, 'tv');
+  await command(match, 'video-slide', {slide: 'disney'});
+  assert.equal(match.getState().videoSlide, 'disney');
+  assert.equal(match.getState().videoTransitionStartedAt, 101000);
+  assert.equal(match.getState().videoSlideStartedAt, 105000);
+});
+
+test('video opens hidden and paused and starts only after regia Play', async () => {
+  const config = Rules.getConfig({video: {rapunzelDurationMs: 1000, disneyStartDelayMs: 4000, disneyFadeMs: 8000}});
+  const {match, advance} = fixture({index: 12, bonus: true, config});
+  await command(match, 'video-open');
+  assert.equal(match.getState().videoStarted, false);
+  assert.equal(match.getState().videoPlaying, false);
+  assert.equal(match.getState().videoPausedAt, 100000);
+  await reportAllVideoReady(match, 1);
+  advance(5000);
+  match.tick();
+  assert.equal(match.getState().videoSlide, 'rapunzel');
+  assert.equal(match.getState().videoStarted, false);
+
+  await command(match, 'video-play');
+  assert.equal(match.getState().videoStarted, true);
+  assert.equal(match.getState().videoPlaying, true);
+  assert.equal(match.getState().videoStarts.rapunzel, 105000);
+  assert.equal(match.getState().videoSlideStartedAt, 105000);
+  assert.equal(match.getState().videoTransportRevision, 1);
+  advance(999);
+  match.tick();
+  assert.equal(match.getState().videoSlide, 'rapunzel');
+  advance(1);
+  match.tick();
+  assert.equal(match.getState().videoSlide, 'fuoco');
+});
+
+test('video pause freezes the timeline and resume shifts it without reloading', async () => {
+  const config = Rules.getConfig({video: {rapunzelDurationMs: 1000, disneyStartDelayMs: 4000, disneyFadeMs: 8000}});
+  const {match, advance} = fixture({index: 12, bonus: true, config});
+  await command(match, 'video-open');
+  await reportAllVideoReady(match, 1);
+  await command(match, 'video-play');
+  assert.equal(match.getState().videoStarts.rapunzel, 100000);
+  advance(500);
+  await command(match, 'video-pause');
+  assert.equal(match.getState().videoPlaying, false);
+  assert.equal(match.getState().videoPausedAt, 100500);
+  assert.equal(match.getState().videoTransportRevision, 2);
+  advance(20000);
+  match.tick();
+  assert.equal(match.getState().videoSlide, 'rapunzel');
+  assert.equal(match.getState().videoStarts.rapunzel, 100000);
+
+  await command(match, 'video-play');
+  assert.equal(match.getState().videoPlaying, true);
+  assert.equal(match.getState().videoPausedAt, 0);
+  assert.equal(match.getState().videoStarts.rapunzel, 120000);
+  assert.equal(match.getState().videoSlideStartedAt, 120000);
+  assert.equal(match.getState().videoTransportRevision, 3);
+  advance(499);
+  match.tick();
+  assert.equal(match.getState().videoSlide, 'rapunzel');
+  advance(1);
+  match.tick();
+  assert.equal(match.getState().videoSlide, 'fuoco');
+  assert.equal(match.getState().videoStarts.fuoco, 121000);
+});
+
+test('video seek and restart preserve readiness and freeze the Disney transition while paused', async () => {
+  const config = Rules.getConfig({video: {rapunzelDurationMs: 60000, disneyStartDelayMs: 4000, disneyFadeMs: 8000}});
+  const {match, advance} = fixture({index: 12, bonus: true, config});
+  await command(match, 'video-open');
+  await reportAllVideoReady(match, 1);
+  await command(match, 'video-play');
+  await command(match, 'video-slide', {slide: 'fuoco'});
+  await reportAllVideoReady(match, 2);
+  advance(5000);
+  await command(match, 'video-seek', {deltaMs: 2000});
+  assert.equal(match.getState().videoStarts.fuoco, 98000);
+  assert.equal(match.getState().videoSlideStartedAt, 98000);
+  assert.deepEqual(match.getState().videoReady, {rapunzel: true, fuoco: true, disney: true});
+  await command(match, 'video-seek', {deltaMs: -1000});
+  assert.equal(match.getState().videoStarts.fuoco, 99000);
+  await command(match, 'video-pause');
+  await command(match, 'video-restart');
+  assert.equal(match.getState().videoStarts.fuoco, 105000);
+  assert.equal(match.getState().videoPlaying, false);
+  await command(match, 'video-play');
+
+  await command(match, 'video-slide', {slide: 'disney'});
+  await reportAllVideoReady(match, 3);
+  assert.equal(match.getState().videoStarts.fuoco, 105000);
+  assert.equal(match.getState().videoStarts.disney, 109000);
+  advance(2000);
+  await command(match, 'video-pause');
+  const pausedTransition = match.getState().videoTransitionStartedAt;
+  advance(5000);
+  match.tick();
+  assert.equal(match.getState().videoTransitionStartedAt, pausedTransition);
+  await command(match, 'video-seek', {deltaMs: 1000});
+  assert.equal(match.getState().videoTransitionStartedAt, pausedTransition - 1000);
+  await command(match, 'video-restart');
+  assert.equal(match.getState().videoTransitionStartedAt, 107000);
+  assert.equal(match.getState().videoStarts.fuoco, 107000);
+  assert.equal(match.getState().videoStarts.disney, 111000);
+  assert.deepEqual(match.getState().videoReady, {rapunzel: true, fuoco: true, disney: true});
+  await command(match, 'video-play');
+  assert.equal(match.getState().videoTransitionStartedAt, 112000);
+  assert.equal(match.getState().videoStarts.disney, 116000);
+  await assert.rejects(command(match, 'video-pause', {}, 'tv'), {statusCode: 403});
+});
+
+test('Disney transition is accepted only from Fuoco', async () => {
+  const {match} = fixture({index: 12, bonus: true});
+  await command(match, 'video-open');
+  await assert.rejects(command(match, 'video-slide', {slide: 'disney'}), {statusCode: 409});
+  await reportAllVideoReady(match, 1);
+  await command(match, 'video-slide', {slide: 'rapunzel'});
+  await assert.rejects(command(match, 'video-slide', {slide: 'unknown'}), {statusCode: 400});
 });
 
 test('Wonder 2 TV stays blank until Start, then reveals every word edge', async () => {
@@ -400,6 +708,66 @@ test('restored matches do not resume audio automatically', () => {
   const initialState = Object.assign(createInitialState(100000), {index: 4, scene: 'board', media: 'playing'});
   const match = createMatch({initialState, storage: null, now: () => 100000});
   assert.equal(match.getState().media, 'stopped');
+});
+
+test('direct Wonder selection preserves its fresh paused timer after reload', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ruota-wonder-select-'));
+  t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+  const storage = createPersistence(path.join(directory, 'session.json'));
+  let clock = 100000;
+  const first = createMatch({now: () => clock, storage, initialState: createInitialState(clock)});
+  await command(first, 'select-round', {index: 11});
+  assert.equal(first.getState().remaining, 60000);
+  assert.equal(first.getState().wonderTimerInitialized, false);
+  clock += 1000;
+  const recovered = createMatch({now: () => clock, storage});
+  assert.equal(recovered.getState().remaining, 60000);
+  assert.equal(recovered.getState().deadline, 0);
+  await command(recovered, 'start-wonder');
+  assert.equal(recovered.getState().deadline, clock + 60000);
+});
+
+test('video recovery preserves revision and timestamps and catches up authoritative transitions', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ruota-video-state-'));
+  t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+  const storage = createPersistence(path.join(directory, 'session.json'));
+  const config = Rules.getConfig({video: {rapunzelDurationMs: 1000, disneyStartDelayMs: 4000, disneyFadeMs: 8000}});
+  let clock = 100000;
+  const first = createMatch({now: () => clock, storage, config, initialState: Object.assign(createInitialState(clock), {index: 12, bonus: true})});
+  await command(first, 'video-open');
+  await reportAllVideoReady(first, 1);
+  await command(first, 'video-play');
+  await command(first, 'video-slide', {slide: 'fuoco'});
+  await reportAllVideoReady(first, 2);
+  await command(first, 'video-slide', {slide: 'disney'});
+  assert.equal(storage.load().videoTransitionStartedAt, 100000);
+  assert.equal(storage.load().videoSlideStartedAt, 104000);
+
+  clock = 105000;
+  const recovered = createMatch({now: () => clock, storage, config});
+  assert.equal(recovered.getState().scene, 'video');
+  assert.equal(recovered.getState().videoSlide, 'disney');
+  assert.equal(recovered.getState().videoRevision, 3);
+  assert.equal(recovered.getState().videoTransitionStartedAt, 100000);
+  clock = 109000;
+  recovered.tick();
+  assert.equal(recovered.getState().videoTransitionStartedAt, 0);
+  assert.equal(recovered.getState().videoRevision, 3);
+
+  const rapunzel = createMatch({now: () => 102000, config, storage: null, initialState: Object.assign(createInitialState(100000), {index: 12, scene: 'video', videoSlide: 'rapunzel', videoRevision: 1, videoSlideStartedAt: 100000})});
+  await reportAllVideoReady(rapunzel, 1);
+  await command(rapunzel, 'video-play');
+  rapunzel.tick();
+  assert.equal(rapunzel.getState().videoSlide, 'fuoco');
+  assert.equal(rapunzel.getState().videoRevision, 2);
+  assert.equal(rapunzel.getState().videoSlideStartedAt, 102000);
+
+  const legacy = createMatch({now: () => 100000, storage: null, initialState: Object.assign(createInitialState(100000), {index: 12, scene: 'video'})});
+  assert.equal(legacy.getState().videoSlide, 'rapunzel');
+  assert.equal(legacy.getState().videoRevision, 1);
+  assert.equal(legacy.getState().videoSlideStartedAt, 0);
+  await command(legacy, 'video-ready', {slide: 'rapunzel', revision: 1, ready: true}, 'tv');
+  assert.equal(legacy.getState().videoSlideStartedAt, 100000);
 });
 
 test('Wonder 3 absent consonant can consume the last second and trigger the delayed reveal', async () => {

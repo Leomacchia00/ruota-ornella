@@ -27,6 +27,12 @@
       wrongSolvePenaltyPoints: 500
     }),
     finale: Object.freeze({seconds: 60, timeoutGraceMs: 3000}),
+    video: Object.freeze({
+      rapunzelDurationMs: 42333,
+      rapunzelFadeMs: 1500,
+      disneyStartDelayMs: 4000,
+      disneyFadeMs: 8000
+    }),
     triplete: Object.freeze({
       autoRevealIntervalMs: 5000,
       superfastPreviewMs: 20000,
@@ -64,6 +70,7 @@
       },
       scoring: Object.assign({}, DEFAULT_CONFIG.scoring, supplied.scoring || {}),
       finale: Object.assign({}, DEFAULT_CONFIG.finale, supplied.finale || {}),
+      video: Object.assign({}, DEFAULT_CONFIG.video, supplied.video || {}),
       triplete: Object.assign({}, DEFAULT_CONFIG.triplete, supplied.triplete || {})
     };
   }
